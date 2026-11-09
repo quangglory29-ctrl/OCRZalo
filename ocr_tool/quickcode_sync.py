@@ -18,6 +18,8 @@ QUICKCODE_DIR = Path(__file__).resolve().parent.parent
 QUICKCODE_ADDRESS = "http://127.0.0.1:8765"
 OCR_KEYS = "ocr_counted"
 REFERRAL_CODE_FORMAT = re.compile(r"(?=.{4,20}$)[A-Z0-9]+(?:-[A-Z0-9]+)*")
+CODE_TOKEN = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
+NAME_METADATA = re.compile(r"(?:[0-9]+[CK]|T[0-9]{1,2})", re.IGNORECASE)
 
 
 def validate_rows(rows):
@@ -105,7 +107,7 @@ class QuickCodeStore:
             write_records(self.path, rows)
             return snapshot(rows), True
 
-    def count_referral(self, code, chat_id, message_id, photo_index):
+    def count_referral(self, code, chat_id, message_id, photo_index, *, reverse=False):
         key = json.dumps([chat_id, message_id, photo_index], separators=(",", ":"))
         with self.lock:
             rows = self.read()
@@ -113,14 +115,40 @@ class QuickCodeStore:
             if previous:
                 return previous
 
+            if reverse:
+                matched_rows = reverse_referral_index(rows).get(code, [])
+                if len(matched_rows) != 1:
+                    return []
+            else:
+                matched_rows = matching_rows(rows, code, self.strict_matching())
             matches = []
-            for row in matching_rows(rows, code, self.strict_matching()):
+            for row in matched_rows:
                 row["used"] += 1
                 row.setdefault(OCR_KEYS, []).append(key)
                 matches.append(row["id"])
             if matches:
                 write_records(self.path, rows)
             return matches
+
+
+def reverse_referral_index(rows):
+    """Lấy mã từ tên mục và lastCode, bỏ ký hiệu số lượng, giá và tháng."""
+    index = {}
+    for row in rows:
+        tokens = [token for token in CODE_TOKEN.findall(row["name"])
+                  if REFERRAL_CODE_FORMAT.fullmatch(token.upper()) and not NAME_METADATA.fullmatch(token)]
+        codes = {token.upper() for token in tokens if any(char.isdigit() for char in token)}
+        if not codes:
+            # Mã chỉ gồm chữ trong tên được viết in hoa, ví dụ mã Shopee.
+            letters = {token for token in tokens if re.fullmatch(r"[A-Z]{6,20}", token)}
+            if len(letters) == 1:
+                codes.update(letters)
+        last_code = row.get("lastCode")
+        if isinstance(last_code, str) and REFERRAL_CODE_FORMAT.fullmatch(last_code.strip().upper()):
+            codes.add(last_code.strip().upper())
+        for code in codes:
+            index.setdefault(code, []).append(row)
+    return index
 
 
 def matches_referral(row, code):
@@ -140,25 +168,55 @@ def edit_distance(left, right):
     return previous[-1]
 
 
+def referral_match_tolerance(code):
+    if len(code) < 5 or not REFERRAL_CODE_FORMAT.fullmatch(code) or not any(c.isdigit() for c in code):
+        return 0
+    return 2 if len(code) >= 12 and not code.isdigit() else 1
+
+
+def nearby_referral_distance(code, candidate, tolerance):
+    if (len(candidate) < 5 or abs(len(candidate) - len(code)) > tolerance
+            or not any(c.isdigit() for c in candidate) or candidate.isdigit() != code.isdigit()):
+        return None
+    distance = edit_distance(code, candidate)
+    return distance if distance <= tolerance else None
+
+
+def nearest_known_referral_codes(observed, codes):
+    best = float("inf")
+    matches = set()
+    for code in observed:
+        tolerance = referral_match_tolerance(code)
+        if not tolerance:
+            continue
+        for candidate in codes:
+            distance = nearby_referral_distance(code, candidate, tolerance)
+            if distance is None or distance > best:
+                continue
+            if distance < best:
+                best = distance
+                matches.clear()
+            matches.add(candidate)
+    return matches
+
+
 def matching_rows(rows, code, strict=True):
     exact = [row for row in rows if matches_referral(row, code)]
     if exact or strict:
         return exact
     code = code.upper()
-    if len(code) < 5 or not REFERRAL_CODE_FORMAT.fullmatch(code) or not any(c.isdigit() for c in code):
+    tolerance = referral_match_tolerance(code)
+    if not tolerance:
         return []
-    tolerance = 2 if len(code) >= 12 and not code.isdigit() else 1
     candidates = []
     for row in rows:
         tokens = {token.upper() for value in (row["name"], row.get("lastCode"))
                   if isinstance(value, str)
-                  for token in re.findall(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*", value)}
+                  for token in CODE_TOKEN.findall(value)}
         for token in tokens:
-            if (len(token) >= 5 and abs(len(token) - len(code)) <= tolerance
-                    and any(c.isdigit() for c in token) and token.isdigit() == code.isdigit()):
-                distance = edit_distance(code, token)
-                if distance <= tolerance:
-                    candidates.append((distance, row))
+            distance = nearby_referral_distance(code, token, tolerance)
+            if distance is not None:
+                candidates.append((distance, row))
     if not candidates:
         return []
     best = min(distance for distance, _ in candidates)
@@ -217,8 +275,9 @@ def quickcode_app(store):
             result, status = {"error": str(error)}, 400
         return jsonify(result), status, {"Cache-Control": "no-store"}
 
-    @app.post("/api/quickcode/dem-anh")
-    def count_web_photo():
+    @app.post("/api/quickcode/dem-anh", defaults={"reverse": False})
+    @app.post("/api/quickcode/dem-anh-doc-nguoc", defaults={"reverse": True})
+    def count_web_photo(reverse):
         if request.headers.get("Origin") not in (QUICKCODE_ADDRESS, "http://127.0.0.1:5000"):
             return jsonify(error="Yêu cầu phải đến từ trang OCR cục bộ."), 403
         body = request.get_json(silent=True)
@@ -228,7 +287,7 @@ def quickcode_app(store):
         if type(photo_id) is not int or photo_id < 1 or not isinstance(code, str) or not REFERRAL_CODE_FORMAT.fullmatch(code):
             return jsonify(error="Dữ liệu ảnh không hợp lệ."), 400
         try:
-            matches = store.count_referral(code, "zalo-web", str(photo_id), 0)
+            matches = store.count_referral(code, "zalo-web", str(photo_id), 0, reverse=reverse)
         except (OSError, ValueError):
             return jsonify(error="Chưa đọc được dữ liệu QuickCode."), 503
         return jsonify(matches=matches)

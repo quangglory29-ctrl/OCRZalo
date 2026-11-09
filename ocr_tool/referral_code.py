@@ -11,6 +11,7 @@ import unicodedata
 from PIL import Image, ImageFilter, ImageOps
 
 from ocr import data_to_text, prepare_image, read_image, read_image_details, recognize_data
+from quickcode_sync import CODE_TOKEN, nearest_known_referral_codes
 
 
 REFERRAL_LABEL = re.compile(r"\b(?:gioi thieu|ma uu dai|ma nhan vien|ma rm)\b")
@@ -19,6 +20,7 @@ REFERRAL_SECTION_FIELDS = {"dao sale", "ma gioi thieu", "nguoi gioi thieu"}
 NUMERIC_CODE = re.compile(r"[0-9]{4,8}")
 REFERRER_HEADING = "nguoi gioi thieu cua toi"
 REFERRER_PHONE = re.compile(r"0[0-9]{9}")
+REFERRER_INFO_LABEL = re.compile(r"thong tin nguoi gioi thieu(?: neu co)?")
 VIKKI_REFERRER_NAME = r"[^\W\d_]+(?:\s+[^\W\d_]+)+"
 VIKKI_REFERRER_DETAILS = re.compile(rf"{VIKKI_REFERRER_NAME}\s*[-–—~=]?\s*([0-9]{{9}})\s*[>›]?")
 SHORT_CODE = re.compile(r"[A-Za-z][0-9]{3,5}")
@@ -153,7 +155,7 @@ def find_vpbank_sale_code(text):
 
 
 def reread_referrer_phone(gray, data, scale):
-    """Đọc số bên phải nhãn trong mục Người giới thiệu của tôi."""
+    """Đọc lại số bên phải hoặc ngay dưới nhãn người giới thiệu."""
     def line_key(index):
         return tuple(data[field][index] for field in ("block_num", "par_num", "line_num"))
 
@@ -163,28 +165,39 @@ def reread_referrer_phone(gray, data, scale):
     words = [index for index, word in enumerate(data["text"]) if word.strip()]
     headings = []
     fields = []
+    info_fields = []
     for _, line in groupby(words, key=line_key):
         labels = [index for index in line if normalize_label(data["text"][index])]
         label = normalize_label(" ".join(data["text"][index] for index in labels))
-        if label in {REFERRER_HEADING, "ma gioi thieu"}:
+        is_info_field = REFERRER_INFO_LABEL.fullmatch(label)
+        if label in {REFERRER_HEADING, "ma gioi thieu"} or is_info_field:
             boxes = [box(index) for index in labels]
-            right = max(x + width for x, _, width, _ in boxes)
             top = min(y for _, y, _, _ in boxes)
             bottom = max(y + height for _, y, _, height in boxes)
-            (headings if label == REFERRER_HEADING else fields).append((right, top, bottom))
+            if is_info_field:
+                info_fields.append((min(x for x, _, _, _ in boxes), top, bottom))
+            elif label == REFERRER_HEADING:
+                headings.append((top, bottom))
+            else:
+                fields.append((max(x + width for x, _, width, _ in boxes), top, bottom))
 
-    if len(headings) != 1:
+    right_fields = []
+    if len(headings) == 1:
+        heading_top, heading_bottom = headings[0]
+        right_fields = [(right, top, bottom) for right, top, bottom in fields
+                        if heading_bottom <= top <= heading_bottom + 4 * (heading_bottom - heading_top)]
+    if not right_fields and not info_fields:
         return None
-    _, heading_top, heading_bottom = headings[0]
     candidates = set()
-    for right, top, bottom in fields:
-        if not heading_bottom <= top <= heading_bottom + 4 * (heading_bottom - heading_top):
+    for index in words:
+        if not re.fullmatch(r"[0-9]{9,11}", data["text"][index].strip()):
             continue
-        for index in words:
-            if re.fullmatch(r"[0-9]{9,11}", data["text"][index].strip()):
-                x, y, width, height = box(index)
-                if x >= right and top <= y + height / 2 <= bottom:
-                    candidates.add((x, y, width, height))
+        x, y, width, height = box(index)
+        beside = any(x >= right and top <= y + height / 2 <= bottom for right, top, bottom in right_fields)
+        below = any(0 <= y - bottom <= bottom - top and abs(x - left) <= bottom - top
+                    for left, top, bottom in info_fields)
+        if beside or below:
+            candidates.add((x, y, width, height))
 
     if len(candidates) != 1:
         return None
@@ -243,6 +256,44 @@ def reread_code_line(image, code, *, numeric=False):
     return code
 
 
+def referral_views(image):
+    with Image.open(image) as source:
+        gray = prepare_image(source, "fast")
+    scale = min(4, 2400 / max(gray.size), sqrt(8_000_000 / (gray.width * gray.height)))
+    scaled = gray.resize((max(1, round(gray.width * scale)), max(1, round(gray.height * scale))),
+                         Image.Resampling.LANCZOS) if scale != 1 else gray
+    sharpened = scaled.filter(ImageFilter.UnsharpMask(radius=2, percent=180, threshold=2))
+    return gray, scaled, sharpened, scale
+
+
+def read_known_referral_code(image, codes, *, strict=True):
+    if not codes:
+        return None
+
+    def tokens(text):
+        text = re.sub(r"\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b", " ", text, flags=re.IGNORECASE)
+        return set(CODE_TOKEN.findall(text.upper().replace("–", "-").replace("—", "-")))
+
+    observed = tokens(read_image_details(image)["text"])
+    found = codes & observed
+    if not found:
+        gray, scaled, sharpened, scale = referral_views(image)
+        gray_data = recognize_data(scaled, "vie+eng", 11)
+        sharp_data = recognize_data(sharpened, "vie+eng", 11)
+        observed.update(tokens(data_to_text(gray_data)))
+        observed.update(tokens(data_to_text(sharp_data)))
+        found = codes & observed
+        if not found:
+            code = reread_referrer_phone(gray, sharp_data, scale)
+            if code in codes:
+                return code
+            if code:
+                observed.add(code)
+            if not strict:
+                found = nearest_known_referral_codes(observed, codes)
+    return found.pop() if len(found) == 1 else None
+
+
 def read_referral_code(image):
     result = read_image_details(image)
     primary_text = result["text"]
@@ -279,12 +330,7 @@ def read_referral_code(image):
         return code
 
     # Trên ảnh bị thu nhỏ, chữ màu xám của nhãn có thể mất trước dòng mã.
-    with Image.open(image) as source:
-        gray = prepare_image(source, "fast")
-    scale = min(4, 2400 / max(gray.size), sqrt(8_000_000 / (gray.width * gray.height)))
-    scaled = gray.resize((max(1, round(gray.width * scale)), max(1, round(gray.height * scale))),
-                         Image.Resampling.LANCZOS) if scale != 1 else gray
-    sharpened = scaled.filter(ImageFilter.UnsharpMask(radius=2, percent=180, threshold=2))
+    gray, scaled, sharpened, scale = referral_views(image)
     data = recognize_data(sharpened, "vie+eng", 11)
     text = data_to_text(data)
     second_code = find_referral_code(text)

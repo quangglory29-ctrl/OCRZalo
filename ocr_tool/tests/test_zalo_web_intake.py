@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 from PIL import Image
 
@@ -33,7 +34,8 @@ class ZaloWebIntakeTests(unittest.TestCase):
         self.image = image.getvalue()
         self.sent = datetime.now(intake.VN_TIME) - timedelta(days=3)
 
-    def submit(self, sender_id="42", chat_id="g91", name="Triển", sent=None, source=True, scan_batch=""):
+    def submit(self, sender_id="42", chat_id="g91", name="Triển", sent=None, source=True, scan_batch="",
+               reverse=False, reverse_matching="strict", closing_marker=""):
         sent = sent or self.sent
         source_id = f"{int(sent.timestamp() * 1000)}.{sender_id}.{chat_id}"
         return self.client.post(
@@ -42,6 +44,9 @@ class ZaloWebIntakeTests(unittest.TestCase):
                   "sent_at": sent.strftime("%Y-%m-%dT%H:%M"),
                   "zalo_photo_id": source_id if source else "",
                   "scan_batch": scan_batch,
+                  "closing_marker": closing_marker,
+                  "reverse_lookup": "true" if reverse else "",
+                  "reverse_matching": reverse_matching,
                   "image": (BytesIO(self.image), "zalo.png")},
         )
 
@@ -52,11 +57,16 @@ class ZaloWebIntakeTests(unittest.TestCase):
         original = self.submit().get_json()
         first = self.submit(scan_batch="#OCR-000000000001").get_json()
         retry = self.submit(scan_batch="#OCR-000000000001").get_json()
-        second = self.submit(scan_batch="#OCR-000000000002").get_json()
+        second = self.submit(scan_batch="#OCR-000000000002", closing_marker="#OCR-000000000003").get_json()
         self.assertFalse(first["duplicate"])
         self.assertEqual(first["id"], retry["id"])
         self.assertEqual(len({original["id"], first["id"], second["id"]}), 3)
         self.assertEqual(self.ocr.call_count, 4)
+        report = self.client.get("/nhan-anh", query_string={"day": self.sent.date().isoformat()},
+                                 base_url=self.origin).get_data(as_text=True)
+        self.assertEqual(report.count("<code>#OCR-000000000001</code>"), 2)
+        self.assertEqual(report.count("<code>#OCR-000000000003</code>"), 2)
+        self.assertNotIn("#OCR-000000000002", report)
 
     def test_marker_batch_rejects_thumbnail_before_ocr(self):
         image = BytesIO()
@@ -71,7 +81,7 @@ class ZaloWebIntakeTests(unittest.TestCase):
     def test_group_images_are_counted_on_original_day_and_can_be_replayed(self):
         first = self.submit()
         self.assertEqual(first.status_code, 200)
-        replay = self.submit(name="Tên mới").get_json()
+        replay = self.submit(name="Tên mới", closing_marker="#OCR-000000000004").get_json()
         self.assertTrue(replay["duplicate"])
         self.assertEqual(replay["id"], first.get_json()["id"])
         self.assertEqual(self.ocr.call_count, 1)
@@ -84,6 +94,8 @@ class ZaloWebIntakeTests(unittest.TestCase):
         self.assertIn("Mục K380 · <strong>7 / 30</strong>", report)
         self.assertNotIn("Mục XK380", report)
         self.assertIn("Người gửi 42", report)
+        self.assertEqual(report.count("<code>#OCR-000000000004</code>"), 2)
+        self.assertRegex(report, r"<td>Triển</td>\s*<td>App Thắng</td>\s*<td>")
         today_report = self.client.get("/nhan-anh", base_url=self.origin).get_data(as_text=True)
         self.assertNotIn(">K380</a>", today_report)
         evidence = self.client.get(
@@ -138,6 +150,66 @@ class ZaloWebIntakeTests(unittest.TestCase):
             report = self.client.get("/nhan-anh", query_string={"day": self.sent.date().isoformat()},
                                      base_url=self.origin).get_data(as_text=True)
         self.assertIn("Đã +1", report)
+
+    def test_reverse_scan_counts_only_one_exact_configured_code_and_is_safe_to_retry(self):
+        store = QuickCodeStore(Path(self.directory.name) / "QuickCode.json")
+        write_records(store.path, [
+            {"id": "vp", "name": "VPBank 28103 100c 150k T11 banker", "used": 7, "limit": 30},
+            {"id": "lp", "name": "Lp 0919803535 20c 48k T11 banker", "used": 5, "limit": 30},
+            {"id": "a", "name": "MB", "lastCode": "K380", "used": 0, "limit": 30},
+            {"id": "b", "name": "MB K380", "used": 0, "limit": 30},
+        ])
+        store.set_strict_matching(False)
+        quickcode = quickcode_app(store).test_client()
+        image = BytesIO()
+        Image.new("RGB", (450, 600), "white").save(image, format="PNG")
+        self.image = image.getvalue()
+
+        def send_to_quickcode(call, timeout):
+            endpoint = urlsplit(call.full_url).path
+            self.assertEqual(endpoint, "/api/quickcode/dem-anh-doc-nguoc")
+            response = quickcode.post(endpoint, base_url=QUICKCODE_ADDRESS, data=call.data,
+                                      content_type="application/json", headers={"Origin": self.origin})
+            self.assertEqual(response.status_code, 200)
+            return BytesIO(response.data)
+
+        with (patch.object(intake, "QUICKCODE", store),
+              patch.object(intake, "urlopen", side_effect=send_to_quickcode) as sync,
+              patch("referral_code.read_image_details", return_value={"text": "VPBank\n28103\nVPBANK"}) as ocr_text,
+              patch("referral_code.recognize_data", return_value={"text": []})):
+            batch = "#OCR-000000000001"
+            first = self.submit(scan_batch=batch, reverse=True).get_json()
+            repeat = self.submit(scan_batch=batch, reverse=True).get_json()
+            self.assertEqual(first["code"], "28103")
+            self.assertEqual(first["quickcode"], "counted")
+            self.assertEqual(first["id"], repeat["id"])
+            self.assertEqual(sync.call_count, 2)
+            misses = ("28105", "128103", "28103@example.com", "28103\n0919803535", "K380", "100C\n150K\nT11")
+            for index, text in enumerate(misses, 2):
+                with self.subTest(text=text):
+                    ocr_text.return_value = {"text": text}
+                    result = self.submit(scan_batch=f"#OCR-{index:012}", reverse=True).get_json()
+                    self.assertIsNone(result["code"])
+                    self.assertIsNone(result["quickcode"])
+            self.assertEqual(sync.call_count, 2)
+
+            ocr_text.return_value = {"text": "28105 0919803536"}
+            tie = self.submit(scan_batch="#OCR-000000000010", reverse=True, reverse_matching="soft").get_json()
+            self.assertIsNone(tie["code"])
+            self.assertEqual(sync.call_count, 2)
+
+            ocr_text.return_value = {"text": "28103 0919803536"}
+            exact = self.submit(scan_batch="#OCR-000000000011", reverse=True, reverse_matching="soft").get_json()
+            self.assertEqual(exact["code"], "28103")
+
+            ocr_text.return_value = {"text": "0919803536"}
+            args = {"scan_batch": "#OCR-000000000012", "reverse": True, "reverse_matching": "soft"}
+            near = self.submit(**args).get_json()
+            self.assertEqual(near["code"], "0919803535")
+            self.assertEqual(near["quickcode"], "counted")
+            self.assertEqual(self.submit(**args).get_json()["id"], near["id"])
+        self.ocr.assert_not_called()
+        self.assertEqual([row["used"] for row in store.read()], [9, 6, 0, 0])
 
 
 if __name__ == "__main__":

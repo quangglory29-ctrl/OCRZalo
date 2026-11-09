@@ -13,8 +13,9 @@
     [hidden] { display: none !important; }
     #sample { display: block; max-width: 150px; max-height: 150px; margin: 8px 0; }
     #status { overflow-wrap: anywhere; }
-    #log { max-height: 300px; overflow: auto; padding-left: 24px; overflow-wrap: anywhere; }
-    #log li { margin-bottom: 7px; }
+    #log, #error-log { max-height: 300px; overflow: auto; padding-left: 24px; overflow-wrap: anywhere; }
+    #log li, #error-log li { margin-bottom: 7px; }
+    #error-log li { white-space: pre-line; }
     .toolbar { display: flex; gap: 8px; flex-wrap: wrap; }
     form, section { background: white; padding: 12px; border: 1px solid #dbe4ec; border-radius: 8px; margin-top: 12px; }
     #source { color: #52677b; }
@@ -31,6 +32,7 @@
   <p>Phiên bản 0.7.17</p>
   <nav class="navigation" aria-label="Kết quả quét">
     <a id="results-link" href="http://127.0.0.1:5000/nhan-anh" target="_blank" rel="noopener">Số liệu OCR và QuickCode ↗</a>
+    <a href="#chat-errors">Chat bị lỗi</a>
     <a href="#scan-log">Nhật ký quét</a>
   </nav>
   <div class="toolbar">
@@ -39,21 +41,33 @@
   </div>
   <p id="source"></p>
   <form id="batch">
-    <h2>Quét chat riêng</h2>
+    <h2>Quét chat tự động</h2>
     <label>Phạm vi quét
       <select id="category"><option value="current">Chỉ quét chat đang mở</option><option>Ưu tiên</option><option>Khác</option></select>
     </label>
     <label id="chat-limit-field" hidden>Số chat đầu tiên <input id="chat-limit" type="number" min="1" max="100" value="5" required disabled></label>
     <label class="checkbox"><input id="skip-groups" type="checkbox" checked> Bỏ qua chat nhóm</label>
-    <p>Tiện ích kiểm tra từng chat trước và chỉ gửi mốc mới khi thấy ít nhất một ảnh do người kia gửi trong phạm vi quét. Nếu quét lỗi, mốc mới sẽ được bỏ qua ở lượt sau. Mốc đầu dùng để bắt đầu tính ảnh cho lượt sau.</p>
+    <label>So khớp khi Đọc ngược
+      <select id="reverse-matching">
+        <option value="strict">Cứng · Khớp chính xác</option>
+        <option value="soft">Mềm · Cho phép sai ký tự</option>
+      </select>
+    </label>
+    <p>Tiện ích tìm mốc cũ tối đa 7 giây. Khi tìm được mốc và có ảnh đến trong phạm vi quét, tiện ích gửi mốc mới. Nếu chưa thấy mốc cũ, tiện ích ghi lỗi trong bảng và bỏ qua chat.</p>
     <div class="toolbar">
       <button type="button" id="new-marker">Tạo và sao chép mốc</button>
       <button id="run-batch">Kiểm tra ảnh và quét</button>
+      <button id="run-reverse" title="Đối chiếu chữ trên ảnh với mã trong QuickCode">Đọc ngược</button>
       <button type="button" id="stop-batch" style="color:#a12727;font-weight:650" disabled>Dừng khẩn cấp</button>
     </div>
     <label id="generated-field" hidden>Mốc vừa tạo <input id="generated-marker" readonly></label>
     <p id="batch-status" role="status"></p>
   </form>
+  <section id="chat-errors">
+    <h2>Chat bị lỗi</h2>
+    <p id="error-log-empty">Chưa có chat nào bị bỏ qua do lỗi.</p>
+    <ol id="error-log" aria-label="Chat bị lỗi, mới nhất ở trên"></ol>
+  </section>
   <section id="scan-log"><h2>Nhật ký quét</h2><ol id="log" aria-label="Nhật ký quét, mới nhất ở trên"></ol></section>
   <section><details>
   <summary>Quét thủ công giữa hai mốc</summary>

@@ -13,9 +13,9 @@ from urllib.request import Request, urlopen
 from flask import Blueprint, abort, current_app, jsonify, redirect, render_template, request, send_file, url_for
 from PIL import Image
 
-from referral_code import read_referral_code
+from referral_code import read_known_referral_code, read_referral_code
 from quickcode_sync import (OCR_KEYS, QUICKCODE, QUICKCODE_ADDRESS, REFERRAL_CODE_FORMAT,
-                            matching_rows, web_photo_counter_key)
+                            matching_rows, reverse_referral_index, web_photo_counter_key)
 
 
 intake = Blueprint("zalo_web_intake", __name__)
@@ -23,6 +23,12 @@ DB_PATH = Path(__file__).with_name("anh_zalo.sqlite3")
 VN_TIME = timezone(timedelta(hours=7))
 IMAGE_TYPES = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp"}
 PAGE_SIZE = 50
+OCR_MARKER_FORMAT = re.compile(r"#OCR-[A-Z0-9]{12}")
+PHOTO_MARKER_SQL = """
+    COALESCE(photo_scan_markers.marker,
+        CASE WHEN photos.conversation_key LIKE 'zalo-web:%' AND instr(photos.digest, ':') > 0
+             THEN substr(photos.digest, instr(photos.digest, ':') + 1) END)
+"""
 
 
 @contextmanager
@@ -54,6 +60,12 @@ def evidence_db():
                     code TEXT NOT NULL
                 )
             """)
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS reverse_web_quickcode (photo_id INTEGER PRIMARY KEY)
+            """)
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS photo_scan_markers (photo_id INTEGER PRIMARY KEY, marker TEXT NOT NULL)
+            """)
             yield connection
     finally:
         connection.close()
@@ -75,9 +87,14 @@ def index():
         where += " AND code = ?"
         params.append(code)
     with evidence_db() as db:
-        scanned = db.execute("""
-            SELECT photos.id, photos.sent_at, photos.sender, photos.code, web_quickcode.code AS queued_code
+        scanned = db.execute(f"""
+            SELECT photos.id, photos.sent_at, photos.sender, photos.code, web_quickcode.code AS queued_code,
+                   CASE WHEN photos.conversation_key LIKE 'zalo-web:g%' THEN photos.conversation END AS group_name,
+                   {PHOTO_MARKER_SQL} AS ocr_marker,
+                   reverse_web_quickcode.photo_id IS NOT NULL AS reverse_lookup
             FROM photos LEFT JOIN web_quickcode ON photos.id = web_quickcode.photo_id
+            LEFT JOIN reverse_web_quickcode ON photos.id = reverse_web_quickcode.photo_id
+            LEFT JOIN photo_scan_markers ON photos.id = photo_scan_markers.photo_id
             WHERE photos.sent_day = ? AND photos.code IS NOT NULL
             ORDER BY photos.id DESC LIMIT ? OFFSET ?
         """, (day, PAGE_SIZE + 1, (log_page - 1) * PAGE_SIZE)).fetchall()
@@ -87,10 +104,11 @@ def index():
         """, (day,)).fetchall()
         rows = db.execute(f"""
             SELECT id, conversation, sender, sent_at, code,
+                   {PHOTO_MARKER_SQL} AS ocr_marker,
                    CASE WHEN conversation_key LIKE 'zalo-web:%'
                         THEN substr(digest, 1, instr(digest || ':', ':') - 1) END AS zalo_photo_id,
                    CASE WHEN conversation_key LIKE 'zalo-web:%' THEN substr(sender_key, 10) END AS zalo_sender_id
-            FROM photos
+            FROM photos LEFT JOIN photo_scan_markers ON photos.id = photo_scan_markers.photo_id
             WHERE {where} ORDER BY sent_at DESC, id DESC LIMIT ? OFFSET ?
         """, (*params, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE)).fetchall()
     try:
@@ -106,18 +124,21 @@ def index():
         for item in counts
     ]
     matches_by_code = {item["code"]: matches for item, matches in comparison}
+    exact_index = reverse_referral_index(refs)
     credited_keys = {key for ref in refs for key in ref.get(OCR_KEYS, [])}
     scan_log = []
     for item in scanned[:PAGE_SIZE]:
         credited = web_photo_counter_key(item["id"]) in credited_keys
         changed = bool(item["queued_code"] and item["queued_code"] != item["code"])
+        matched = (len(exact_index.get(item["code"], [])) == 1 if item["reverse_lookup"]
+                   else bool(matches_by_code.get(item["code"])))
         if quickcode_error:
             status = "Không đọc được QuickCode"
         elif credited:
             status = "Đã +1 theo mã " + item["queued_code"] if changed else "Đã +1"
         elif changed:
             status = "Chưa +1 cho mã đã sửa"
-        elif not matches_by_code.get(item["code"]):
+        elif not matched:
             status = "Không có mã khớp trong QuickCode"
         else:
             status = "Chờ đồng bộ" if item["queued_code"] else "Chưa +1"
@@ -132,13 +153,16 @@ def index():
 def sync_web_photo(photo_id):
     with evidence_db() as db:
         row = db.execute("""
-            SELECT web_quickcode.code FROM web_quickcode JOIN photos ON photos.id = web_quickcode.photo_id
+            SELECT web_quickcode.code, reverse_web_quickcode.photo_id IS NOT NULL AS reverse_lookup
+            FROM web_quickcode JOIN photos ON photos.id = web_quickcode.photo_id
+            LEFT JOIN reverse_web_quickcode ON photos.id = reverse_web_quickcode.photo_id
             WHERE photos.id = ? AND photos.code = web_quickcode.code
         """, (photo_id,)).fetchone()
     if row is None:
         return "not_queued"
     data = json.dumps({"id": photo_id, "code": row["code"]}).encode()
-    call = Request(QUICKCODE_ADDRESS + "/api/quickcode/dem-anh", data=data, headers={
+    endpoint = "/api/quickcode/dem-anh-doc-nguoc" if row["reverse_lookup"] else "/api/quickcode/dem-anh"
+    call = Request(QUICKCODE_ADDRESS + endpoint, data=data, headers={
         "Content-Type": "application/json", "Origin": current_app.config["INTAKE_ORIGIN"],
     })
     try:
@@ -150,7 +174,15 @@ def sync_web_photo(photo_id):
 
 @intake.get("/api/nhan-anh/capabilities")
 def intake_capabilities():
-    return jsonify(scan_batch=True, thumbnail_guard=True)
+    return jsonify(scan_batch=True, thumbnail_guard=True, reverse_lookup=True, reverse_soft_matching=True)
+
+
+def save_photo_marker(db, photo_id, marker):
+    if marker:
+        db.execute("""
+            INSERT INTO photo_scan_markers (photo_id, marker) VALUES (?, ?)
+            ON CONFLICT (photo_id) DO NOTHING
+        """, (photo_id, marker))
 
 
 @intake.post("/api/nhan-anh")
@@ -168,8 +200,17 @@ def scan():
         return jsonify(error="Hãy nhập ngày giờ gửi gốc trên Zalo."), 400
     source_id = request.form.get("zalo_photo_id", "")
     scan_batch = request.form.get("scan_batch", "")
-    if scan_batch and (not source_id or not re.fullmatch(r"#OCR-[A-Z0-9]{12}", scan_batch)):
+    closing_marker = request.form.get("closing_marker", "")
+    reverse = request.form.get("reverse_lookup") == "true"
+    reverse_matching = request.form.get("reverse_matching", "strict")
+    if reverse_matching not in ("strict", "soft") or (not reverse and reverse_matching == "soft"):
+        return jsonify(error="Chế độ so khớp Đọc ngược không hợp lệ."), 400
+    if reverse and not scan_batch:
+        return jsonify(error="Chế độ Đọc ngược cần mã lượt quét Zalo."), 400
+    if scan_batch and (not source_id or not OCR_MARKER_FORMAT.fullmatch(scan_batch)):
         return jsonify(error="Mã lượt quét không hợp lệ."), 400
+    if closing_marker and (not source_id or not OCR_MARKER_FORMAT.fullmatch(closing_marker)):
+        return jsonify(error="Mốc #OCR không hợp lệ."), 400
     if not source_id and sent > now:
         return jsonify(error="Giờ gửi đang ở tương lai. Hãy kiểm tra AM/PM và giờ gửi gốc."), 400
     if not source_id and sent.date() != now.date():
@@ -201,6 +242,8 @@ def scan():
     if not scan_batch:
         with evidence_db() as db:
             previous = db.execute(select_photo, key).fetchone()
+            if previous:
+                save_photo_marker(db, previous["id"], closing_marker)
         if previous:
             return jsonify(id=previous["id"], code=previous["code"], duplicate=True,
                            quickcode=sync_web_photo(previous["id"]) if previous["code"] else None)
@@ -217,8 +260,18 @@ def scan():
             source.verify()
     except (OSError, ValueError, Image.DecompressionBombError):
         return jsonify(error="File ảnh bị lỗi hoặc vượt giới hạn kích thước."), 400
+    if reverse:
+        try:
+            code_index = reverse_referral_index(QUICKCODE.read())
+        except (OSError, ValueError):
+            return jsonify(error="Chưa đọc được QuickCode.json để đối chiếu mã."), 503
     try:
-        code = read_referral_code(BytesIO(image))
+        if reverse:
+            code = read_known_referral_code(BytesIO(image), code_index.keys(), strict=reverse_matching == "strict")
+            if len(code_index.get(code, [])) != 1:
+                code = None
+        else:
+            code = read_referral_code(BytesIO(image))
     except (OSError, RuntimeError, ValueError, Image.DecompressionBombError):
         return jsonify(error="OCR chưa đọc được ảnh. Bạn có thể thử lại."), 422
     code = code.upper() if code else None
@@ -230,8 +283,11 @@ def scan():
             ON CONFLICT (sent_day, conversation_key, sender_key, digest) DO NOTHING
         """, (*key, conversation, sender, sent.isoformat(timespec="minutes"), code, mime, image))
         row = db.execute(select_photo, key).fetchone()
+        save_photo_marker(db, row["id"], closing_marker)
         if saved.rowcount and code:
             db.execute("INSERT INTO web_quickcode (photo_id, code) VALUES (?, ?)", (row["id"], code))
+            if reverse:
+                db.execute("INSERT INTO reverse_web_quickcode (photo_id) VALUES (?)", (row["id"],))
     return jsonify(id=row["id"], code=row["code"], duplicate=not scan_batch and not bool(saved.rowcount),
                    quickcode=sync_web_photo(row["id"]) if row["code"] else None)
 

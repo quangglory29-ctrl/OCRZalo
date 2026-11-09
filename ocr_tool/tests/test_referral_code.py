@@ -4,7 +4,8 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from referral_code import find_referral_code, find_vpbank_sale_code, read_referral_code, reread_referrer_phone
+from referral_code import (find_referral_code, find_vpbank_sale_code, read_known_referral_code,
+                           read_referral_code, reread_referrer_phone)
 
 
 def ocr_data(*rows):
@@ -57,6 +58,19 @@ class ReferrerPhoneTests(unittest.TestCase):
         with (patch("referral_code.read_image_details", return_value={"text": "", "screen_detected": False}),
               patch("referral_code.recognize_data", side_effect=[sharpened, gray, reread, reread])):
             self.assertEqual(read_referral_code(image), "0919803535")
+
+    def test_both_modes_reread_the_phone_under_the_vcb_referrer_label(self):
+        image = BytesIO()
+        self.image.save(image, format="PNG")
+        label = "Thông tin người giới thiệu (nếu có)"
+        primary = {"text": label + "\n0558485657", "screen_detected": False}
+        page = ocr_data((label, 1, 25, 100, 230, 16), ("0558485657", 2, 25, 122, 105, 14),
+                        ("0919803535", 3, 25, 195, 105, 14))
+        reread = ocr_data(("0358483657", 1, 1, 1, 105, 14))
+        with (patch("referral_code.read_image_details", return_value=primary),
+              patch("referral_code.recognize_data", side_effect=[page, reread, reread, page, page, reread, reread])):
+            self.assertEqual(read_referral_code(image), "0358483657")
+            self.assertEqual(read_known_referral_code(image, {"0358483657"}), "0358483657")
 
 
 class VPBankSaleTests(unittest.TestCase):

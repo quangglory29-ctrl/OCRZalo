@@ -41,6 +41,7 @@ async function readChatList(category, limit, skipGroups) {
     await wait(350);
     const chats = new Map();
     const groups = new Set();
+    const rowId = row => row.closest('[anim-data-id]').getAttribute('anim-data-id');
     let stagnant = 0;
     for (let page = 0; page < limit + 4; page++) {
       if (!activeList.isConnected || !categoryTab.classList.contains('selected')) {
@@ -50,8 +51,10 @@ async function readChatList(category, limit, skipGroups) {
       const countBefore = chats.size;
       const rows = [...activeList.querySelectorAll('[anim-data-id] .conv-item')];
       rows.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
-      for (const row of rows) {
-        const id = row.closest('[anim-data-id]').getAttribute('anim-data-id');
+      // Ignore chats that move above the last row already collected while the list scrolls.
+      const lastCollected = rows.findLastIndex(row => chats.has(rowId(row)));
+      for (const row of rows.slice(lastCollected + 1)) {
+        const id = rowId(row);
         const name = row.querySelector('.conv-item-title__name')?.textContent.trim();
         if (!/^(?:g)?\d+$/.test(id) || !name || chats.has(id)) continue;
         if (skipGroups && id.startsWith('g')) {
@@ -161,8 +164,8 @@ async function sendScanMarker(chatId, marker, tailId, reuseDraft = false, runId)
   });
   const visible = element => element?.getClientRects().length > 0;
   if (cancelled()) return {blocked: 'Đã dừng khẩn cấp.'};
-  if (!/^\d+$/.test(chatId) || !/^(?:#OCR-[A-Z0-9]{12}|#OCRERROR\{#OCR-[A-Z0-9]{12}\})$/.test(marker)) {
-    return {blocked: 'Chat riêng hoặc mã mốc không hợp lệ.'};
+  if (!/^g?\d+$/.test(chatId) || !/^(?:#OCR-[A-Z0-9]{12}|#OCRERROR\{#OCR-[A-Z0-9]{12}\})$/.test(marker)) {
+    return {blocked: 'ID chat hoặc mã mốc không hợp lệ.'};
   }
   if (!isTarget()) {
     return {blocked: selectedChatId()
@@ -254,6 +257,7 @@ function setupBatchScanner() {
   const categoryInput = document.getElementById('category');
   const limitInput = document.getElementById('chat-limit');
   const skipGroupsInput = document.getElementById('skip-groups');
+  const reverseMatchingInput = document.getElementById('reverse-matching');
   function updateBatchScope() {
     const currentOnly = categoryInput.value === 'current';
     document.getElementById('chat-limit-field').hidden = currentOnly;
@@ -299,11 +303,11 @@ function setupBatchScanner() {
         batchStatus.textContent = 'Một cửa sổ khác đang quét Zalo.';
         return;
       }
-      await scanListedChats();
+      await scanListedChats(event.submitter === runReverse ? reverseMatchingInput.value : '');
     });
   });
 
-  async function scanListedChats() {
+  async function scanListedChats(reverseLookup) {
     if (busy) return;
     const category = categoryInput.value;
     const currentOnly = category === 'current';
@@ -316,15 +320,17 @@ function setupBatchScanner() {
     activeRun = run;
     clearPreview();
     const controls = [...form.querySelectorAll('input, select'), ...batchForm.querySelectorAll('input, select'),
-      check, findMarkers, runBatch, clearDraft];
+      check, findMarkers, runBatch, runReverse, clearDraft];
     controls.forEach(control => { control.disabled = true; });
     stopBatch.disabled = false;
     const totals = {added: 0, duplicates: 0, failures: 0, blank: 0};
-    let completed = 0, initialized = 0, empty = 0, skipped = 0, groups = 0, found = 0, day = '', firstSkip = '';
-    const groupMessage = 'Chat nhóm. Dùng mục Quét thủ công giữa hai mốc để chọn người gửi.';
+    let completed = 0, empty = 0, skipped = 0, groups = 0, found = 0, day = '', firstSkip = '';
     let ocrReady = false;
     batchStatus.className = '';
     try {
+      if (reverseLookup) {
+        log('Đọc ngược · So khớp ' + (reverseLookup === 'soft' ? 'mềm' : 'cứng') + ' với QuickCode.');
+      }
       batchStatus.textContent = currentOnly ? 'Đang xác định chat đang mở…'
         : 'Đang lấy ' + limit + ' chat đầu ở mục ' + category + '…';
       log(batchStatus.textContent);
@@ -338,112 +344,146 @@ function setupBatchScanner() {
         log(currentOnly ? 'Chat đang mở: ' + chats[0].name + '.'
           : 'Đã lấy ' + chats.length + '/' + limit + ' chat trong mục ' + category + '.');
       }
-      for (const [index, target] of chats.entries()) {
+      const anchor = chats[0];
+      if (!currentOnly && anchor) {
+        log('Mốc danh sách: ' + anchor.name + ' · Quét theo thứ tự từ trên xuống đã chốt.');
+      }
+      const jobs = chats.map((target, index) => ({target, index, scanned: new Set(), failures: 0}));
+      const queue = jobs.slice();
+      let retryStarted = false;
+      for (const job of queue) {
         if (stopRequested) break;
-        const label = 'Chat ' + (index + 1) + '/' + chats.length + ' · ' + target.name;
+        if (job.retry && !retryStarted) {
+          retryStarted = true;
+          batchStatus.textContent = 'Đang chờ thử lại các chat gặp lỗi…';
+          log(batchStatus.textContent);
+          await new Promise(resolve => setTimeout(resolve, 1000));
+          if (stopRequested) break;
+        }
+        const {target, index} = job;
+        const label = 'Chat ' + (index + 1) + '/' + chats.length + ' · ' + target.name
+          + (job.retry ? ' · Thử lại' : '');
         batchStatus.textContent = label + ' · Đang mở chat…';
         log(batchStatus.textContent);
+        const isGroup = target.id.startsWith('g');
+        if (isGroup && skipGroups) {
+          groups++;
+          found--;
+          log(label + ' · Bỏ qua chat nhóm.');
+          continue;
+        }
+        let opened = false;
+        let missingMarker = false;
+        const requireOldMarker = range => {
+          if (!range.baseline) return;
+          missingMarker = true;
+          throw new Error(range.markerTimedOut ? 'Timeout sau 7 giây. Chưa tìm thấy mốc #OCR cũ.'
+            : 'Chưa tìm thấy mốc #OCR cũ trong lịch sử chat.');
+        };
         try {
-          if (target.id.startsWith('g')) throw new Error(groupMessage);
-          if (!currentOnly) await runInZalo(openListedChat, [target, run.id]);
+          if (!currentOnly || job.retry) await runInZalo(openListedChat, [target, run.id]);
+          opened = true;
           if (stopRequested) break;
           const key = 'scannerBoundary:' + target.id;
           const saved = (await chrome.storage.local.get(key))[key] || {};
-          const invalid = [...new Set(saved.invalid || [])];
-          batchStatus.textContent = label + ' · Đang kiểm tra ảnh trước khi gửi mốc…';
-          log(batchStatus.textContent);
-          const candidate = await readCurrentChat('', '', target.id, {runId: run.id, checkPhotos: true, invalid});
-          if (stopRequested) break;
-          if (candidate.isGroup) {
-            if (!skipGroups) throw new Error(groupMessage);
-            groups++;
-            found--;
-            log(label + ' · Bỏ qua chat nhóm.');
-            continue;
-          }
-          if (candidate.future) throw new Error(candidate.future + ' ảnh có giờ gửi vượt quá giờ máy hơn 2 phút.');
-          if (!candidate.photos.length) {
-            empty++;
-            log(label + ' · Không có ảnh trong phạm vi quét. Không gửi mốc.');
-            continue;
-          }
-          if (!ocrReady && !candidate.baseline) {
-            await checkOcrPage(true);
-            ocrReady = true;
+          const invalid = [...new Set(saved.invalid || [])].filter(marker => marker !== job.marker);
+          if (!job.sent) {
+            batchStatus.textContent = label + ' · Đang kiểm tra ảnh trước khi gửi mốc…';
+            log(batchStatus.textContent);
+            const candidate = await readCurrentChat('', '', target.id, {
+              runId: run.id, checkPhotos: true, invalid: saved.invalid || []
+            });
             if (stopRequested) break;
-          }
-          const marker = makeScanMarker();
-          // Persist before sending so an interrupted run cannot leave a valid boundary.
-          const pending = {invalid: [...invalid, marker], work: saved.work || saved.closing || marker};
-          await chrome.storage.local.set({[key]: pending});
-          batchStatus.textContent = label + ' · Đang gửi mốc mới ' + marker + '…';
-          log(batchStatus.textContent);
-          let sent = false;
-          try {
-            const confirmation = await runInZalo(sendScanMarker, [target.id, marker, candidate.tailId, false, run.id]);
-            sent = confirmation.sent;
-            if (!sent) throw new Error(confirmation.blocked || confirmation.uncertain || 'Chưa xác nhận được mốc.');
-            markerInput.value = marker;
+            requireOldMarker(candidate);
+            if (candidate.future) throw new Error(candidate.future + ' ảnh có giờ gửi vượt quá giờ máy hơn 2 phút.');
+            if (!candidate.photos.length) {
+              empty++;
+              log(label + ' · Không có ảnh trong phạm vi quét. Không gửi mốc.');
+              continue;
+            }
+            if (!ocrReady) {
+              await checkOcrPage(true, reverseLookup);
+              ocrReady = true;
+              if (stopRequested) break;
+            }
+            const reuseDraft = Boolean(job.marker);
+            job.marker ??= makeScanMarker();
+            job.work = saved.work || saved.closing || job.marker;
+            // Persist before sending so an interrupted run cannot leave a valid boundary.
+            await chrome.storage.local.set({[key]: {invalid: [...invalid, job.marker], work: job.work}});
+            batchStatus.textContent = label + ' · Đang gửi mốc ' + job.marker + '…';
+            log(batchStatus.textContent);
+            const confirmation = await runInZalo(sendScanMarker, [target.id, job.marker, candidate.tailId, reuseDraft, run.id]);
+            job.sent = confirmation.sent;
+            if (!job.sent) throw new Error(confirmation.blocked || confirmation.uncertain || 'Chưa xác nhận được mốc.');
+            markerInput.value = job.marker;
             document.getElementById('generated-field').hidden = false;
             if (stopRequested) break;
-
-            if (!candidate.baseline) {
-              batchStatus.textContent = label + ' · Đang chờ Zalo tải ảnh giữa hai mốc…';
-              log(batchStatus.textContent);
-              const range = await readCurrentChat('', '', target.id, {runId: run.id, newMarker: marker, invalid});
-              if (stopRequested) break;
-              if (range.isGroup) throw new Error(groupMessage);
-              if (range.future) throw new Error(range.future + ' ảnh có giờ gửi vượt quá giờ máy hơn 2 phút.');
-              if (range.baseline || !range.photos.length) throw new Error('Không còn xác nhận được ảnh giữa hai mốc.');
-              const sender = range.conversation || target.name;
-              run.ocrTabId ??= await openOcrTab();
-              if (stopRequested) {
-                await chrome.tabs.remove(run.ocrTabId).catch(() => {});
-                break;
-              }
-              const result = await scanPhotos(run, {
-                photos: range.photos, sender, conversation: sender, scanBatch: pending.work
-              }, batchStatus, run.controller.signal);
-              for (const key of Object.keys(totals)) totals[key] += result[key];
-              if (result.day > day) day = result.day;
-              log(label + ' · ' + photoSummary(result, true));
-              if (stopRequested) break;
-              if (result.failures) throw new Error('Còn ảnh lỗi. ' + result.firstError);
-            }
-            await chrome.storage.local.set({[key]: {invalid, last: marker}});
-            if (candidate.baseline) {
-              initialized++;
-              log(label + ' · Chưa thấy mốc cũ. Đã đặt mốc cho lượt sau.');
-            } else {
-              completed++;
-              log(label + ' · Đã quét xong đến ' + marker + '.');
-            }
-          } catch (error) {
-            if (sent && !stopRequested) {
-              const notice = '#OCRERROR{' + marker + '}';
-              try {
-                const confirmation = await runInZalo(sendScanMarker, [target.id, notice, null, false, run.id]);
-                log(label + (confirmation.sent ? ' · Đã gửi ' + notice
-                  : ' · Chưa gửi được báo lỗi. Tiện ích đã lưu mốc lỗi để bỏ qua.'));
-              } catch {
-                log(label + ' · Chưa gửi được báo lỗi. Tiện ích đã lưu mốc lỗi để bỏ qua.');
-              }
-            }
-            throw error;
           }
+
+          batchStatus.textContent = label + ' · Đang chờ Zalo tải ảnh giữa hai mốc…';
+          log(batchStatus.textContent);
+          const range = await readCurrentChat('', '', target.id, {runId: run.id, newMarker: job.marker, invalid});
+          if (stopRequested) break;
+          requireOldMarker(range);
+          if (range.future) throw new Error(range.future + ' ảnh có giờ gửi vượt quá giờ máy hơn 2 phút.');
+          if (!range.photos.length) throw new Error('Không còn xác nhận được ảnh giữa hai mốc.');
+          const sender = range.conversation || target.name;
+          run.ocrTabId ??= await openOcrTab();
+          if (stopRequested) {
+            await chrome.tabs.remove(run.ocrTabId).catch(() => {});
+            break;
+          }
+          const result = await scanPhotos(run, {
+            photos: range.photos.filter(photo => !job.scanned.has(photo.id)),
+            sender, conversation: sender, isGroup, scanBatch: job.work, closingMarker: job.marker,
+            reverseLookup, scanned: job.scanned
+          }, batchStatus, run.controller.signal);
+          for (const key of ['added', 'duplicates', 'blank']) totals[key] += result[key];
+          job.failures = result.failures;
+          if (result.day > day) day = result.day;
+          log(label + ' · ' + photoSummary(result, true));
+          if (stopRequested) break;
+          if (result.failures) throw new Error('Còn ảnh lỗi. ' + result.firstError);
+          await chrome.storage.local.set({[key]: {invalid, last: job.marker}});
+          completed++;
+          log(label + ' · Đã quét xong đến ' + job.marker + '.');
         } catch (error) {
           if (stopRequested) break;
+          if (!missingMarker && !job.retry) {
+            job.retry = true;
+            queue.push(job);
+            log(label + ' · Tạm bỏ qua, sẽ thử lại sau. ' + error.message);
+            continue;
+          }
+          const notice = job.sent && !missingMarker ? '#OCRERROR{' + job.marker + '}' : '';
+          let delivery = 'Chưa gửi vì không mở lại được chat.';
+          if (notice && opened) {
+            try {
+              const confirmation = await runInZalo(sendScanMarker, [target.id, notice, null, false, run.id]);
+              delivery = confirmation.sent ? 'Đã gửi' : confirmation.uncertain ? 'Chưa xác nhận đã gửi' : 'Chưa gửi';
+              log(label + (confirmation.sent ? ' · Đã gửi ' + notice
+                : ' · Chưa gửi được báo lỗi. Tiện ích đã lưu mốc lỗi để bỏ qua.'));
+            } catch {
+              delivery = 'Chưa xác nhận đã gửi';
+              log(label + ' · Chưa gửi được báo lỗi. Tiện ích đã lưu mốc lỗi để bỏ qua.');
+            }
+          }
           skipped++;
-          if (!firstSkip) firstSkip = target.name + ' — ' + error.message;
-          log(label + ' · Bỏ qua: ' + error.message);
+          const reason = (job.retry ? 'Thử lại vẫn lỗi. ' : '') + error.message;
+          if (!firstSkip) firstSkip = target.name + ' — ' + reason;
+          log(label + ' · Bỏ qua: ' + reason, {
+            name: target.name, reason, notice, delivery, marker: job.marker
+          });
         }
       }
+      totals.failures = jobs.reduce((total, job) => total + job.failures, 0);
       if (run.ocrTabId && day && !stopRequested) {
         setResultDay(day);
         await chrome.tabs.update(run.ocrTabId, {url: ocrPage + '?day=' + day}).catch(() => {});
       }
       batchStatus.textContent = (stopRequested ? 'Đã dừng khẩn cấp. ' : '')
-        + completed + '/' + found + ' chat đã xử lý · ' + initialized + ' chat đặt mốc đầu · '
+        + completed + '/' + found + ' chat đã xử lý · '
         + empty + ' chat không có ảnh · ' + skipped + ' chat bỏ qua.'
         + (groups ? ' Đã bỏ qua ' + groups + ' nhóm theo tùy chọn.' : '')
         + '\n' + photoSummary(totals, true)

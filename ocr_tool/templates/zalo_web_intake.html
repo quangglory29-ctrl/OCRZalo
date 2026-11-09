@@ -77,13 +77,15 @@
       {% if scan_log %}
         <div class="table-scroll">
           <table>
-            <thead><tr><th>Giờ gửi</th><th>Mã đọc được</th><th>Người gửi</th><th>QuickCode</th></tr></thead>
+            <thead><tr><th>Giờ gửi</th><th>Mã đọc được</th><th>Mốc #OCR</th><th>Người gửi</th><th>Nhóm</th><th>QuickCode</th></tr></thead>
             <tbody>
               {% for item, sync_status, can_retry in scan_log %}
                 <tr>
                   <td>{{ item.sent_at[11:16] }}</td>
                   <td><a href="{{ url_for('.evidence', photo_id=item.id) }}" target="_blank" rel="noopener">{{ item.code }}</a></td>
+                  <td>{% if item.ocr_marker %}<code>{{ item.ocr_marker }}</code>{% else %}—{% endif %}</td>
                   <td>{{ item.sender }}</td>
+                  <td>{{ item.group_name or '—' }}</td>
                   <td>{{ sync_status }}
                     {% if can_retry %}
                       <form class="sync-retry" method="post" action="{{ url_for('.retry_quickcode', photo_id=item.id) }}">
@@ -143,11 +145,12 @@
       {% if photos %}
         <div class="table-scroll">
           <table>
-            <thead><tr><th>Mã</th><th>Người gửi</th><th>Cuộc trò chuyện</th><th>Giờ gửi gốc</th><th>Bằng chứng</th></tr></thead>
+            <thead><tr><th>Mã</th><th>Mốc #OCR</th><th>Người gửi</th><th>Cuộc trò chuyện</th><th>Giờ gửi gốc</th><th>Bằng chứng</th></tr></thead>
             <tbody>
               {% for photo in photos %}
                 <tr>
                   <td>{{ photo.code or 'Chưa tìm thấy mã' }}</td>
+                  <td>{% if photo.ocr_marker %}<code>{{ photo.ocr_marker }}</code>{% else %}—{% endif %}</td>
                   <td>{{ photo.sender }}</td>
                   <td>{{ photo.conversation }}</td>
                   <td>{{ photo.sent_at[11:16] }}</td>

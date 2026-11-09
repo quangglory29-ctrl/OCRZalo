@@ -65,15 +65,24 @@ async function testSourceBindingAndErrorLog() {
   const blobReads = [];
   const openedChats = [];
   const sendAttempts = [];
+  const sentMarkers = new Map();
   const batchSteps = [];
+  const openFailures = new Map();
   let failBatchPhoto = true;
-  let baselineHasPhoto = false;
+  let includeSecondPhoto = false;
+  let secondPhotoAttempts = 0;
+  let uncertainMarker = false;
+  let privateMarkerMissing = false;
   let removeOcrFrame = false;
   let returnThumbnail = false;
   let viewerReads = 0;
   let openedOcrTabs = 0;
   let stopDuringOcr = false;
   let currentGroup = false;
+  let groupTimeout = false;
+  let groupPostTimeout = false;
+  const groupUploads = [];
+  const reverseUploads = [];
   const removedTabs = [];
   let listRequest;
   let onStorageChange;
@@ -95,36 +104,56 @@ async function testSourceBindingAndErrorLog() {
         if (options.func.name === 'readChatList') {
           listRequest = Array.from(options.args);
           if (options.args[0] === 'current' && currentGroup) {
-            assert.equal(options.args[2], true);
-            return [{result: {chats: [], skippedGroups: 1}}];
+            return [{result: options.args[2] ? {chats: [], skippedGroups: 1}
+              : {chats: [{id: 'g92', name: 'Nhóm kiểm thử'}]}}];
           }
           if (options.args[0] === 'current') return [{result: {chats: [{id: '93', name: 'Chat B'}]}}];
-          return [{result: {chats: [
-            {id: '91', name: 'Chat A'}, {id: 'g92', name: 'Nhóm'}, {id: '93', name: 'Chat B'}
-          ]}}];
+          return [{result: {chats: [{id: '91', name: 'Chat A'}, {id: '93', name: 'Chat B'}], skippedGroups: 1}}];
         }
         if (options.func.name === 'openListedChat') {
-          openedChats.push(options.args[0].id);
+          const {id} = options.args[0];
+          openedChats.push(id);
+          const failures = openFailures.get(id);
+          if (failures) {
+            openFailures.set(id, failures - 1);
+            return [{result: {error: 'Không xác nhận được chat đã mở và tải tin nhắn.'}}];
+          }
           return [{result: {opened: true}}];
         }
         if (options.func.name === 'sendScanMarker') {
           sendAttempts.push(Array.from(options.args));
           batchSteps.push('send:' + options.args[0]);
+          if (options.args[1].startsWith('#OCR-')) sentMarkers.set(options.args[0], options.args[1]);
+          if (uncertainMarker) {
+            uncertainMarker = false;
+            return [{result: {uncertain: 'Chưa xác nhận được mốc.'}}];
+          }
           return [{result: {sent: true}}];
         }
         if (options.func.name === 'readChat' && options.args[3]) {
           const checking = options.args[3].checkPhotos;
           batchSteps.push((checking ? 'check:' : 'read:') + options.args[2]);
+          if (options.args[2] === 'g92') {
+            if (!checking) assert.equal(options.args[3].newMarker, sentMarkers.get('g92'));
+            const markerTimedOut = checking ? groupTimeout : groupPostTimeout;
+            return [{result: {isGroup: true, baseline: markerTimedOut, markerTimedOut,
+              conversation: 'Nhóm kiểm thử', tailId: 'tail-g92',
+              photos: ['42', '43'].map(senderId => ({id: 'photo-group-' + senderId, senderId,
+                senderName: senderId === '42' ? 'Minh An' : undefined,
+                sent: '2026-11-04T11:00', url: 'https://example.zdn.vn/photo.jpg'}))}}];
+          }
           if (options.args[2] === '91') {
             if (checking) assert.equal(options.args[3].newMarker, undefined);
-            else assert.equal(options.args[3].newMarker, sendAttempts.at(-1)[1]);
+            else assert.equal(options.args[3].newMarker, sentMarkers.get('91'));
+            const photo = {id: 'photo-91', url: 'https://example.zdn.vn/photo.jpg', sent: '2026-11-04T11:00'};
             return [{result: {
               markers: ['#OCR-000000000001'], tailId: 'tail-91',
-              photos: [{id: 'photo-91', url: 'https://example.zdn.vn/photo.jpg', sent: '2026-11-04T11:00'}]
+              photos: includeSecondPhoto ? [photo, {...photo, id: 'photo-extra'}] : [photo]
             }}];
           }
           assert.equal(checking, true);
-          return [{result: {baseline: true, tailId: 'tail-93', photos: baselineHasPhoto ? [{id: 'photo-93'}] : []}}];
+          return [{result: {baseline: privateMarkerMissing, tailId: 'tail-93',
+            photos: privateMarkerMissing ? [{id: 'photo-93'}] : []}}];
         }
         if (options.func.name === 'readZaloBlob') {
           assert.equal(options.target.tabId, 7, 'Read a blob in its original Zalo tab');
@@ -147,7 +176,18 @@ async function testSourceBindingAndErrorLog() {
           return [{result: {dataUrl: 'data:image/png;base64,HD'}}];
         }
         if (options.func.name === 'submitPhoto') {
+          if (options.args[0].reverseLookup) reverseUploads.push(options.args[0].reverseLookup);
+          if (options.args[0].id.startsWith('photo-group-')) {
+            groupUploads.push([options.args[0].id, options.args[1], options.args[0].conversation]);
+            return [{result: {id: 42, code: 'K380'}}];
+          }
+          if (options.args[0].id === 'photo-extra') {
+            secondPhotoAttempts++;
+            batchSteps.push('ocr:extra');
+            return [{result: secondPhotoAttempts === 1 ? {error: 'Tải ảnh chậm'} : {id: 2, code: 'K380'}}];
+          }
           if (options.args[0].id === 'photo-91') {
+            assert.equal(options.args[0].closingMarker, sentMarkers.get('91'));
             if (removeOcrFrame) {
               removeOcrFrame = false;
               throw new Error('Frame with ID 0 was removed.');
@@ -181,13 +221,21 @@ async function testSourceBindingAndErrorLog() {
     element('scan').disabled = true;
     element('preview').querySelectorAll = () =>
       ['sender', 'conversation', 'older', 'newer', 'group-sender'].map(element);
-    element('batch').querySelectorAll = () => ['category', 'chat-limit', 'skip-groups', 'generated-marker'].map(element);
+    element('reverse-matching').value = 'strict';
+    element('batch').querySelectorAll = () =>
+      ['category', 'chat-limit', 'skip-groups', 'reverse-matching', 'generated-marker'].map(element);
     element('batch').reset = () => { element('generated-marker').value = ''; };
     const panel = vm.createContext({
       chrome, document, URL, AbortSignal, AbortController, FileReader, crypto: require('node:crypto').webcrypto,
       navigator: {locks: {request: async (name, options, fn) => fn({name})}},
+      setTimeout: fn => fn(),
       Option: function (text, value) { Object.assign(this, {text, value}); },
-      fetch: async () => ({ok: true, json: async () => ({scan_batch: true, thumbnail_guard: true}), blob: async () => ({size: 4})}),
+      fetch: async () => ({
+        ok: true, json: async () => ({
+          scan_batch: true, thumbnail_guard: true, reverse_lookup: true, reverse_soft_matching: true
+        }),
+        blob: async () => ({size: 4})
+      }),
       console
     });
     for (const script of ['batch.js', 'popup.js']) {
@@ -242,6 +290,8 @@ async function testSourceBindingAndErrorLog() {
   assert.equal(element('group-sender').children.length, 0);
   assert.equal(element('scan').disabled, true);
   assert.equal(element('log').children.length, 0);
+  assert.equal(element('error-log').children.length, 0);
+  assert.equal(element('error-log-empty').hidden, false);
   assert.equal((await session.get('scannerState:3'))['scannerState:3'], undefined);
   assert.equal((await session.get('scannerSource:3'))['scannerSource:3'].tabId, 7);
   assert.equal((await local.get('scannerDraft:8'))['scannerDraft:8'].sender, 'Another tab');
@@ -251,42 +301,50 @@ async function testSourceBindingAndErrorLog() {
   assert.equal(element('log').children.length, 0);
   element('category').value = 'Khác';
   element('chat-limit').valueAsNumber = 3;
-  element('skip-groups').checked = false;
+  element('skip-groups').checked = true;
   await local.set({'scannerBoundary:91': {pending: '#OCR-000000000002'}});
   await element('batch').listeners.submit({preventDefault() {}});
-  assert.deepEqual(listRequest, ['Khác', 3, false]);
-  assert.deepEqual(openedChats, ['91', '93']);
-  assert.deepEqual(batchSteps, ['check:91', 'send:91', 'read:91', 'ocr:91', 'send:91', 'check:93']);
+  assert.deepEqual(listRequest, ['Khác', 3, true]);
+  assert.deepEqual(openedChats, ['91', '93', '91']);
+  assert.deepEqual(batchSteps, ['check:91', 'send:91', 'read:91', 'ocr:91', 'check:93', 'read:91', 'ocr:91', 'send:91']);
   assert.equal(sendAttempts[0][2], 'tail-91');
   assert.match(sendAttempts[0][1], /^#OCR-[A-Z0-9]{12}$/);
   assert.equal(sendAttempts[1][1], '#OCRERROR{' + sendAttempts[0][1] + '}');
-  assert.match(element('batch-status').textContent, /0\/3 chat đã xử lý · 0 chat đặt mốc đầu · 1 chat không có ảnh · 2 chat bỏ qua/);
-  assert.match(element('batch-status').textContent, /Còn ảnh lỗi/);
+  assert.match(element('batch-status').textContent, /0\/2 chat đã xử lý · 1 chat không có ảnh · 1 chat bỏ qua/);
+  assert.match(element('batch-status').textContent, /1 ảnh lỗi/);
+  assert.ok(element('log').children.some(item => /Thử lại vẫn lỗi.*Còn ảnh lỗi/.test(item.textContent)));
+  const recordedError = element('error-log').children[0].textContent;
+  assert.match(recordedError, /Chat A\nThử lại vẫn lỗi/);
+  assert.ok(recordedError.includes(sendAttempts[1][1] + ' · Đã gửi'));
+  assert.equal(element('error-log-empty').hidden, true);
   assert.deepEqual(Array.from((await local.get('scannerBoundary:91'))['scannerBoundary:91'].invalid), [sendAttempts[0][1]]);
   assert.equal((await local.get('scannerBoundary:93'))['scannerBoundary:93'], undefined);
   failBatchPhoto = false;
   removeOcrFrame = true;
   returnThumbnail = true;
   const tabsBeforeRecovery = openedOcrTabs;
+  const stepsBeforeRecovery = batchSteps.length;
   element('chat-limit').valueAsNumber = 1;
   await element('batch').listeners.submit({preventDefault() {}});
-  assert.deepEqual(batchSteps.slice(6, 10), ['check:91', 'send:91', 'read:91', 'ocr:91']);
+  assert.deepEqual(batchSteps.slice(stepsBeforeRecovery, stepsBeforeRecovery + 4), ['check:91', 'send:91', 'read:91', 'ocr:91']);
   assert.equal(openedOcrTabs - tabsBeforeRecovery, 2);
   assert.equal(viewerReads, 1);
+  viewerReads = 0;
   assert.notEqual(sendAttempts[2][1], sendAttempts[0][1]);
 
   const openedCount = openedChats.length;
   element('category').value = 'current';
   element('category').listeners.change();
   assert.equal(element('chat-limit').disabled, true);
-  baselineHasPhoto = true;
+  privateMarkerMissing = true;
+  const beforeMissingPrivateMarker = sendAttempts.length;
   await element('batch').listeners.submit({preventDefault() {}});
-  assert.deepEqual(listRequest, ['current', 1, false]);
+  assert.deepEqual(listRequest, ['current', 1, true]);
   assert.equal(openedChats.length, openedCount);
-  assert.deepEqual(batchSteps.slice(-2), ['check:93', 'send:93']);
-  assert.equal(sendAttempts.at(-1)[2], 'tail-93');
-  assert.equal((await local.get('scannerBoundary:93'))['scannerBoundary:93'].last, sendAttempts.at(-1)[1]);
-  assert.match(element('batch-status').textContent, /1 chat đặt mốc đầu/);
+  assert.equal(batchSteps.at(-1), 'check:93');
+  assert.equal(sendAttempts.length, beforeMissingPrivateMarker);
+  assert.equal((await local.get('scannerBoundary:93'))['scannerBoundary:93'], undefined);
+  assert.match(element('batch-status').textContent, /Chat B — Chưa tìm thấy mốc #OCR cũ/);
 
   const sendCount = sendAttempts.length;
   await local.set({'scannerBoundary:91': {pending: '#OCR-000000000002'}});
@@ -307,6 +365,75 @@ async function testSourceBindingAndErrorLog() {
   assert.match(element('batch-status').textContent, /Đã bỏ qua 1 nhóm theo tùy chọn/);
   assert.equal(element('batch-status').className, '');
 
+  stopDuringOcr = false;
+  element('category').value = 'Khác';
+  await element('batch').listeners.submit({preventDefault() {}, submitter: element('run-reverse')});
+  assert.deepEqual(reverseUploads, ['strict']);
+  assert.ok(element('log').children.some(item => item.textContent.includes('Đọc ngược')));
+  element('reverse-matching').value = 'soft';
+  await element('batch').listeners.submit({preventDefault() {}, submitter: element('run-reverse')});
+  assert.deepEqual(reverseUploads, ['strict', 'soft']);
+
+  includeSecondPhoto = true;
+  privateMarkerMissing = false;
+  const stepsBeforeRetry = batchSteps.length;
+  await element('batch').listeners.submit({preventDefault() {}});
+  assert.deepEqual(batchSteps.slice(stepsBeforeRetry),
+    ['check:91', 'send:91', 'read:91', 'ocr:91', 'ocr:extra', 'check:93', 'read:91', 'ocr:extra']);
+  assert.equal(secondPhotoAttempts, 2);
+  assert.match(element('batch-status').textContent, /2 ảnh có mã · 0 ảnh chưa có mã · 0 ảnh lỗi/);
+
+  includeSecondPhoto = false;
+  uncertainMarker = true;
+  const beforeMarkerRetry = sendAttempts.length;
+  await element('batch').listeners.submit({preventDefault() {}});
+  const markerRetry = sendAttempts.slice(beforeMarkerRetry);
+  assert.equal(markerRetry.length, 2);
+  assert.equal(markerRetry[0][1], markerRetry[1][1], 'Reuse the same marker when the send was uncertain');
+  assert.equal(markerRetry[1][3], true);
+
+  openFailures.set('91', 2);
+  openFailures.set('93', 1);
+  const beforeOpenRetry = openedChats.length;
+  const beforeSendRetry = sendAttempts.length;
+  await element('batch').listeners.submit({preventDefault() {}});
+  assert.deepEqual(openedChats.slice(beforeOpenRetry), ['91', '93', '91', '93']);
+  assert.equal(sendAttempts.length, beforeSendRetry);
+  assert.match(element('batch-status').textContent, /1 chat không có ảnh/);
+  assert.ok(element('log').children.some(item => /Chat A.*Thử lại vẫn lỗi.*Không xác nhận/.test(item.textContent)));
+  const errorBeforeSend = element('error-log').children[0].textContent;
+  assert.match(errorBeforeSend, /Chat A\nThử lại vẫn lỗi.*Không xác nhận.*\nChưa có mã #OCRERROR\./);
+  context = await mountPanel();
+  assert.equal(element('error-log').children[0].textContent, errorBeforeSend);
+  assert.ok(element('error-log').children.some(item => item.textContent === recordedError));
+
+  element('category').value = 'current';
+  element('skip-groups').checked = false;
+  groupTimeout = true;
+  const beforeGroupTimeout = sendAttempts.length;
+  await element('batch').listeners.submit({preventDefault() {}});
+  assert.equal(sendAttempts.length, beforeGroupTimeout);
+  assert.equal(groupUploads.length, 0);
+  assert.match(element('batch-status').textContent, /1 chat bỏ qua/);
+  assert.match(element('error-log').children[0].textContent, /Nhóm kiểm thử\nTimeout sau 7 giây.*\nChưa có mã #OCRERROR/);
+
+  groupTimeout = false;
+  await element('batch').listeners.submit({preventDefault() {}});
+  assert.deepEqual(groupUploads, [
+    ['photo-group-42', 'Minh An', 'Nhóm kiểm thử'],
+    ['photo-group-43', 'Người gửi 43', 'Nhóm kiểm thử']
+  ]);
+  groupPostTimeout = true;
+  const beforePostTimeout = sendAttempts.length;
+  await element('batch').listeners.submit({preventDefault() {}});
+  const postTimeoutSends = sendAttempts.slice(beforePostTimeout);
+  assert.equal(postTimeoutSends.length, 1, 'Do not send a notice if the old marker cannot be found again');
+  assert.match(postTimeoutSends[0][1], /^#OCR-/);
+  assert.match(element('batch-status').textContent, /Timeout sau 7 giây/);
+  await element('clear-draft').listeners.click();
+  assert.equal(element('error-log').children.length, 0);
+  assert.equal(element('error-log-empty').hidden, false);
+
   chrome.tabs.get = async () => { throw new Error('No tab with id: 7'); };
   chrome.tabs.query = async ({windowId}) => {
     assert.equal(windowId, 3);
@@ -318,11 +445,12 @@ async function testSourceBindingAndErrorLog() {
 }
 
 async function testChatListSkipsGroupsBeforeCountingLimit() {
-  const rows = ['g11', '12', 'g13', '14'].map((id, top) => ({
+  const chatRow = (id, top) => ({
     closest: () => ({getAttribute: () => id}),
     querySelector: () => ({textContent: id}),
     getBoundingClientRect: () => ({top})
-  }));
+  });
+  const rows = ['g11', '12', 'g13', '14'].map(chatRow);
   const tab = {
     getClientRects: () => [1],
     querySelectorAll: () => [{textContent: 'Khác'}],
@@ -345,6 +473,16 @@ async function testChatListSkipsGroupsBeforeCountingLimit() {
   const current = await context.readChatList('current', 1, true);
   assert.equal(current.chats.length, 0);
   assert.equal(current.skippedGroups, 1);
+
+  Object.assign(list, {
+    clientHeight: 100, scrollHeight: 200, scrollTop: 0,
+    querySelectorAll: () => list.scrollTop
+      ? [chatRow('15', 0), chatRow('14', 1), chatRow('16', 2)]
+      : rows
+  });
+  context.getComputedStyle = () => ({overflowY: 'auto'});
+  const paged = await context.readChatList('Khác', 3, true);
+  assert.deepEqual(Array.from(paged.chats, chat => chat.id), ['12', '14', '16']);
 }
 
 async function testOpenListedChatWaitsForFreshMessagesInReusedContainer() {
@@ -395,13 +533,17 @@ async function testAutomaticMarkersStayInsideChat() {
     marker(5000, '#OCR-000000000005', {quote: true}), photos[2],
     marker(8000, '#OCR-000000000008'), photos[3]
   ];
+  let selectedId = '91';
+  let scrollHistory = false;
+  let elapsed = 0;
   const chat = {isConnected: true, querySelectorAll: selector => selector.startsWith('[id^="bb_msg') ? rows : []};
   const document = {
     getElementById(id) { return rows.find(row => row.id === id); },
     querySelector(selector) {
       if (selector === '#messageViewScroll') return chat;
+      if (selector === '#messageViewContainer' && scrollHistory) return {contains: node => node === chat};
       if (selector === '#conversationList .conv-item.selected') {
-        return {closest: () => ({getAttribute: () => '91'})};
+        return {closest: () => ({getAttribute: () => selectedId})};
       }
       return null;
     },
@@ -414,8 +556,9 @@ async function testAutomaticMarkersStayInsideChat() {
   const injected = script.slice(script.indexOf('async function readChat('), script.indexOf('async function runInZalo('));
   const context = vm.createContext({
     document, NodeFilter: {SHOW_TEXT: 4}, HTMLImageElement: Object,
-    getComputedStyle: () => ({backgroundImage: 'none'}),
-    setTimeout: fn => fn()
+    getComputedStyle: () => ({backgroundImage: 'none', overflowY: 'auto'}),
+    performance: {now: () => elapsed},
+    setTimeout(fn, delay) { elapsed += delay; fn(); }
   });
   vm.runInContext(injected, context);
   const result = await context.readChat('', '', '91');
@@ -466,7 +609,7 @@ async function testAutomaticMarkersStayInsideChat() {
   assert.equal((await context.readChat('', '', '91', {})).baseline, true);
   const firstCheck = await context.readChat('', '', '91', {checkPhotos: true});
   assert.equal(firstCheck.baseline, true);
-  assert.equal(firstCheck.photos.length, photos.length);
+  assert.equal(firstCheck.photos.length, 0);
   const ownPhoto = {...photos[0], matches: selector => selector === '.chat-message.me'};
   const quotedPhoto = {...photos[1], querySelectorAll: () =>
     photos[1].querySelectorAll().map(image => ({...image, closest: () => ({})}))};
@@ -479,6 +622,41 @@ async function testAutomaticMarkersStayInsideChat() {
   rows.length = 0;
   assert.equal((await context.readChat('', '', '91', {checkPhotos: true})).photos.length, 0);
   assert.match((await context.readChat('', '', '92')).error, /đã đổi/);
+
+  selectedId = 'g92';
+  const groupPhoto = (offset, senderId, own = false, quotedName = '') => ({
+    id: 'bb_msg_id_' + (base + offset) + '_' + senderId + '_g92',
+    matches: selector => own && selector === '.chat-message.me',
+    querySelectorAll: selector => selector.startsWith('.message-sender-name-content')
+      ? (quotedName ? [{textContent: quotedName, closest: () => ({})}] : [])
+      : [{id: 'img-' + (base + offset) + '.' + senderId + '.g92-MESSAGE_LIST',
+      src: 'https://example.zdn.vn/group.jpg'}]
+  });
+  const namedMessage = {
+    id: 'bb_msg_id_' + (base + 500) + '_42_g92',
+    matches: () => false,
+    querySelectorAll: selector => selector.startsWith('.message-sender-name-content')
+      ? [{textContent: ' Minh An ', closest: () => null}] : []
+  };
+  rows.push(marker(0, '#OCR-000000000001'), namedMessage, groupPhoto(1000, '42'),
+    marker(2000, '#OCR-000000000002', {own: false}), groupPhoto(3000, '43', false, 'Tên bị trích dẫn'),
+    groupPhoto(4000, '44', true));
+  const group = await context.readChat('', '', 'g92', {});
+  assert.equal(group.isGroup, true);
+  assert.deepEqual(Array.from(group.photos, photo => photo.senderId), ['42', '43']);
+  assert.deepEqual(Array.from(group.photos, photo => photo.senderName), ['Minh An', undefined]);
+  assert.deepEqual(Array.from(group.markers), ['#OCR-000000000001']);
+
+  rows.splice(0, rows.length, marker(0, 'Tin nhắn không có mốc'));
+  scrollHistory = true;
+  Object.assign(chat, {scrollTop: 0, clientHeight: 400, scrollHeight: 9000});
+  const start = elapsed;
+  const timedOut = await context.readChat('', '', 'g92', {checkPhotos: true});
+  assert.equal(elapsed - start, 7000);
+  assert.equal(timedOut.markerTimedOut, true);
+  assert.equal(timedOut.baseline, true);
+  assert.equal(timedOut.photos.length, 0);
+  assert.match((await context.readChat('', '', 'g92')).error, /Timeout sau 7 giây/);
 }
 
 async function testMarkerSendChecksChatAndDraft() {
@@ -577,6 +755,10 @@ async function testMarkerSendChecksChatAndDraft() {
   editor.textContent = marker;
   assert.equal((await context.sendScanMarker('91', marker, 'new-tail', true)).sent, true);
   assert.equal(clicks, 4);
+  messages.length = 0;
+  selected = 'g92';
+  assert.equal((await context.sendScanMarker('g92', marker, 'new-tail')).sent, true);
+  assert.equal(clicks, 5);
 }
 
 (async () => {

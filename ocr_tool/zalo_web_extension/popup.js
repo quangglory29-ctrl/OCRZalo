@@ -9,15 +9,19 @@ const groupSenderField = document.getElementById('group-sender-field');
 const sample = document.getElementById('sample');
 const sourceLabel = document.getElementById('source');
 const logs = document.getElementById('log');
+const errorLog = document.getElementById('error-log');
+const errorLogEmpty = document.getElementById('error-log-empty');
 const draftFields = ['sender', 'conversation', 'older', 'newer'];
 const findMarkers = document.getElementById('find-markers');
 const runBatch = document.getElementById('run-batch');
+const runReverse = document.getElementById('run-reverse');
 const stopBatch = document.getElementById('stop-batch');
 const batchStatus = document.getElementById('batch-status');
 let panelWindowId;
 let sourceTabId = null;
 let busy = false;
 let logEntries = [];
+let errorEntries = [];
 let preview = null;
 let resultDay = '';
 
@@ -30,7 +34,7 @@ function saveState() {
   void chrome.storage.session.set({
     ['scannerState:' + panelWindowId]: {
       sourceTabId, preview, markers: markerValues(), selectedSender: groupSender.value,
-      status: status.textContent, batchStatus: batchStatus.textContent, resultDay, logEntries, interrupted: busy
+      status: status.textContent, batchStatus: batchStatus.textContent, resultDay, logEntries, errorEntries, interrupted: busy
     }
   }).catch(() => {});
 }
@@ -43,12 +47,32 @@ function showLog() {
   }));
 }
 
-function log(message) {
+function showErrorLog() {
+  errorLogEmpty.hidden = errorEntries.length > 0;
+  errorLog.replaceChildren(...[...errorEntries].reverse().map(entry => {
+    const item = document.createElement('li');
+    const notice = entry.notice ? entry.notice + ' · ' + entry.delivery : 'Chưa có mã #OCRERROR.';
+    const marker = !entry.notice && entry.marker ? '\nMốc liên quan ' + entry.marker : '';
+    item.textContent = entry.time + ' · ' + entry.name + '\n' + entry.reason + '\n' + notice + marker;
+    return item;
+  }));
+}
+
+function log(message, chatError) {
+  const now = new Date();
   const time = new Intl.DateTimeFormat('vi-VN', {
     timeStyle: 'medium', timeZone: 'Asia/Ho_Chi_Minh'
-  }).format(new Date());
+  }).format(now);
   logEntries.push({time, message});
   logEntries = logEntries.slice(-150);
+  if (chatError) {
+    const dateTime = new Intl.DateTimeFormat('vi-VN', {
+      dateStyle: 'short', timeStyle: 'medium', timeZone: 'Asia/Ho_Chi_Minh'
+    }).format(now);
+    errorEntries.push({...chatError, time: dateTime});
+    errorEntries = errorEntries.slice(-150);
+    showErrorLog();
+  }
   showLog();
   saveState();
 }
@@ -80,7 +104,9 @@ async function initialize() {
   const state = saved[stateKey];
   sourceTabId = saved[sourceKey]?.tabId ?? null;
   logEntries = state?.logEntries || [];
+  errorEntries = state?.errorEntries || [];
   showLog();
+  showErrorLog();
   await restoreDraft();
   if (state?.sourceTabId !== sourceTabId) return;
   batchStatus.textContent = state.batchStatus || '';
@@ -158,14 +184,10 @@ async function readChat(older, newer, expectedChatId = '', batch = null) {
     const conversation = header?.querySelector('.header-title')?.textContent.trim() || '';
     const groupHeader = !!header?.querySelector('.threadChat.group')
       || /\d+\s+thành viên/.test(header?.textContent || '');
-    if (expectedChatId && (groupHeader || expectedChatId.startsWith('g'))) {
-      if (batch?.checkPhotos) return {isGroup: true};
-      throw new Error('Chat nhóm. Dùng mục Quét thủ công giữa hai mốc để chọn người gửi.');
-    }
     let rows = getRows();
     let tailId = '';
     const checkingPhotos = batch?.checkPhotos === true;
-    let baseline = false;
+    let markerTimedOut = false;
     let scroll;
     const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     const outgoingMarker = /^#OCR-[A-Z0-9]{12}$/;
@@ -191,22 +213,27 @@ async function readChat(older, newer, expectedChatId = '', batch = null) {
         }
       }
       const newest = document.querySelector('#chatViewContainer .btn-jump-new-msg');
+      const deadline = performance.now() + 7000;
       if (newest?.getClientRects().length) newest.click();
       if (scroll) scroll.scrollTop = scroll.scrollHeight;
       await wait(450);
-      const maxPages = batch ? 25 : 8;
-      let previousFirst = '', atTop = 0, reachedLimit = false;
-      for (let page = 0; page <= maxPages; page++) {
+      let previousFirst = '', atTop = 0;
+      for (let page = 0; ; page++) {
         if (batch?.runId && globalThis.zaloOcrCancelledRun === batch.runId) {
           throw new Error('Đã dừng khẩn cấp.');
         }
         if (!chat.isConnected || (expectedChatId && selectedChatId() !== expectedChatId)) {
           throw new Error('Cuộc trò chuyện đã đổi trong khi tìm mốc. Hãy thử lại.');
         }
+        if (performance.now() >= deadline) {
+          markerTimedOut = true;
+          if (checkingPhotos && !tailId) return {photos: [], baseline: true, markerTimedOut, tailId};
+          break;
+        }
         rows = getRows();
         if (batch) {
           if (page === 0) tailId = rows.at(-1)?.id || '';
-          if (checkingPhotos && !tailId) return {photos: [], tailId};
+          if (checkingPhotos && !tailId) return {photos: [], baseline: true, tailId};
           const tailIndex = rows.findIndex(row => row.id === tailId);
           if (tailIndex < 0) throw new Error('Chưa xác nhận được tin nhắn cuối chat.');
           rows = rows.slice(0, tailIndex + 1);
@@ -236,27 +263,31 @@ async function readChat(older, newer, expectedChatId = '', batch = null) {
         const first = rows[0].id;
         atTop = scroll.scrollTop === 0 && first === previousFirst ? atTop + 1 : 0;
         if (atTop >= 3) break;
-        if (page === maxPages) {
-          reachedLimit = true;
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) {
+          markerTimedOut = true;
           break;
         }
         previousFirst = first;
         scroll.scrollTop = Math.max(0, scroll.scrollTop - Math.max(1, scroll.clientHeight - 100));
-        await wait(600);
+        await wait(Math.min(600, remaining));
       }
       if (batch && !older && !rows.some(row => row.id === batch.afterTail)) {
-        if (reachedLimit) throw new Error('Chưa tìm thấy mốc #OCR- trong vùng lịch sử đã tải.');
-        if (!checkingPhotos) return {baseline: true, tailId};
-        baseline = true;
+        return {photos: [], baseline: true, markerTimedOut, tailId};
       }
       if (!batch && (!older || !newer)) {
-        throw new Error('Chưa thấy đủ hai mốc #OCR- do bạn gửi trong vùng đã tải.');
+        throw new Error(markerTimedOut ? 'Timeout sau 7 giây. Chưa thấy đủ hai mốc #OCR- do bạn gửi.'
+          : 'Chưa thấy đủ hai mốc #OCR- do bạn gửi trong vùng đã tải.');
       }
     }
-    const groupRow = rows.some(row => /^bb_msg_id_\d{13}_\d+_g\d+$/.test(row.id));
+    const groupMessageId = /^bb_msg_id_\d{13}_(\d+)_(g\d+)$/;
+    const groupRow = rows.some(row => groupMessageId.test(row.id));
     const groupImage = Array.from(chat.querySelectorAll('[id^="img-"]'))
       .some(image => /^img-\d{13}\.\d+\.g\d+-/.test(image.id));
-    const isGroup = groupHeader || groupRow || groupImage;
+    const isGroup = expectedChatId.startsWith('g') || groupHeader || groupRow || groupImage;
+    if (expectedChatId && isGroup && !expectedChatId.startsWith('g')) {
+      throw new Error('Không xác nhận được ID của chat nhóm đã mở.');
+    }
     function findMarker(text) {
       return rows.flatMap((row, index) =>
         (!automatic || row.matches('.chat-message.me:not(.failed)')) && markerTexts(row).includes(text)
@@ -264,14 +295,14 @@ async function readChat(older, newer, expectedChatId = '', batch = null) {
     }
     const markerIndices = older ? findMarker(older) : [];
     const checkpoint = batch?.afterTail ? rows.findIndex(row => row.id === batch.afterTail) : -1;
-    const first = baseline ? [-1] : checkpoint >= 0 && (!markerIndices.length || checkpoint > markerIndices.at(-1))
+    const first = checkpoint >= 0 && (!markerIndices.length || checkpoint > markerIndices.at(-1))
       ? [checkpoint] : markerIndices;
     const last = batch && !batch.newMarker ? [rows.length] : findMarker(newer);
     if ((!batch && !newer) || first.length !== 1 || last.length !== 1 || first[0] >= last[0]) {
       throw new Error('Cần thấy đúng một tin nhắn cho mỗi mốc, với mốc cũ ở phía trên.');
     }
     const markerTime = index => Number(rows[index].id.match(/^bb_msg_id_(\d{13})(?:_|$)/)?.[1]);
-    const start = baseline ? -Infinity : markerTime(first[0]);
+    const start = markerTime(first[0]);
     const end = batch && !batch.newMarker ? Infinity : markerTime(last[0]);
     if (!(start < end)) throw new Error('Không xác minh được giờ gửi của hai mốc.');
     // Zalo's image IDs can be a little ahead of this machine's clock.
@@ -287,6 +318,17 @@ async function readChat(older, newer, expectedChatId = '', batch = null) {
     const graphics = row => row.querySelectorAll('[id^="img-"], [id^="image-mCntr_"]');
     const photoParts = graphic => graphic.id.match(/^img-(\d{13})\.(\d+)\.(g?\d+)-MESSAGE_LIST(?:_GROUP_PHOTO)?$/)
       || graphic.id.match(/^image-mCntr_\d+-(\d{13})-(\d+)-(g?\d+)$/);
+    const messageSenderName = row => [...row.querySelectorAll('.message-sender-name-content .truncate')]
+      .find(element => !element.closest('.quote-banner'))?.textContent.trim().slice(0, 200);
+    const memberNames = new Map();
+    if (isGroup && !checkingPhotos) {
+      for (const row of rows) {
+        const author = row.id.match(groupMessageId);
+        if (!author || author[1] === '0' || row.matches('.chat-message.me')) continue;
+        const name = messageSenderName(row);
+        if (name) memberNames.set(author[2] + ':' + author[1], name);
+      }
+    }
     const photoUrl = graphic => {
       const image = graphic instanceof HTMLImageElement ? graphic : graphic.querySelector('img');
       const background = getComputedStyle(graphic).backgroundImage.match(/^url\(["']?(.*?)["']?\)$/);
@@ -325,7 +367,12 @@ async function readChat(older, newer, expectedChatId = '', batch = null) {
         const previous = photos.get(id);
         // ID img-* là phần tử ảnh thật. Khung album có thể giữ URL ảnh chờ.
         if (!previous || (url && (!previous.url || graphic.id.startsWith('img-')))) {
-          photos.set(id, {id, sent: sent.slice(0, 16), url, senderId, chatId});
+          let senderName;
+          if (!checkingPhotos && chatId.startsWith('g')) {
+            senderName = memberNames.get(chatId + ':' + senderId);
+            if (!groupMessageId.test(row.id)) senderName ||= messageSenderName(row);
+          }
+          photos.set(id, {id, sent: sent.slice(0, 16), url, senderId, chatId, senderName});
           photoRows.set(id, row);
         }
       }
@@ -357,7 +404,7 @@ async function readChat(older, newer, expectedChatId = '', batch = null) {
         scroll.scrollTop = scroll.scrollHeight;
         await wait(450);
       }
-      return {photos: Array.from(photos.values()), baseline, future: future.size, isGroup, tailId};
+      return {photos: Array.from(photos.values()), baseline: false, future: future.size, isGroup, tailId};
     }
     return {photos: Array.from(photos.values()), future: future.size, firstFuture, isGroup, conversation, tailId,
       markers: newer ? [older, newer] : [older],
@@ -533,6 +580,11 @@ async function submitPhoto(photo, sender, dataUrl) {
     form.set('sent_at', photo.sent);
     form.set('zalo_photo_id', photo.id);
     if (photo.scanBatch) form.set('scan_batch', photo.scanBatch);
+    if (photo.closingMarker) form.set('closing_marker', photo.closingMarker);
+    if (photo.reverseLookup) {
+      form.set('reverse_lookup', 'true');
+      form.set('reverse_matching', photo.reverseLookup);
+    }
     form.set('image', blob, 'zalo.jpg');
     const response = await fetch('/api/nhan-anh', {method: 'POST', body: form});
     const result = await response.json();
@@ -580,7 +632,9 @@ clearDraft.addEventListener('click', async () => {
     groupSender.replaceChildren();
     sample.removeAttribute('src');
     logEntries = [];
+    errorEntries = [];
     showLog();
+    showErrorLog();
     setResultDay('');
     document.getElementById('batch').reset();
     document.getElementById('generated-field').hidden = true;
@@ -693,7 +747,7 @@ form.addEventListener('submit', event => {
 });
 findMarkers.addEventListener('click', () => { void previewCurrentChat(true); });
 
-async function checkOcrPage(requireBatch = false) {
+async function checkOcrPage(requireBatch = false, reverseLookup = false) {
   let response;
   try {
     const address = requireBatch ? new URL('/api/nhan-anh/capabilities', ocrPage) : ocrPage;
@@ -703,7 +757,9 @@ async function checkOcrPage(requireBatch = false) {
   }
   if (requireBatch) {
     const capabilities = response.ok ? await response.json().catch(() => null) : null;
-    if (capabilities?.scan_batch !== true || capabilities.thumbnail_guard !== true) {
+    if (capabilities?.scan_batch !== true || capabilities.thumbnail_guard !== true ||
+        (reverseLookup && capabilities.reverse_lookup !== true) ||
+        (reverseLookup === 'soft' && capabilities.reverse_soft_matching !== true)) {
       throw new Error('Máy chủ OCR đang chạy bản cũ. Hãy dừng cửa sổ OCR cũ rồi mở lại chay_bot.cmd.');
     }
   } else if (!response.ok) throw new Error('Trang OCR cục bộ chưa sẵn sàng.');
@@ -759,9 +815,12 @@ async function scanPhotos(run, batch, output, signal) {
       output.textContent = label + ' · Đang OCR và lưu bằng chứng…';
       log(label + ' · Đã tải ảnh, đang OCR và lưu bằng chứng.');
       const upload = {
-        id: photo.id, sent: photo.sent, conversation: batch.conversation, scanBatch: batch.scanBatch
+        id: photo.id, sent: photo.sent, conversation: batch.conversation, scanBatch: batch.scanBatch,
+        closingMarker: batch.closingMarker,
+        reverseLookup: batch.reverseLookup
       };
-      let result = await submitPhotoWithRecovery(run, upload, batch.sender, dataUrl, label, signal);
+      const sender = batch.isGroup ? photo.senderName || 'Người gửi ' + photo.senderId : batch.sender;
+      let result = await submitPhotoWithRecovery(run, upload, sender, dataUrl, label, signal);
       if (signal?.aborted) break;
       if (result.thumbnail) {
         output.textContent = label + ' · Đang mở bản ảnh rõ trong Zalo…';
@@ -779,7 +838,7 @@ async function scanPhotos(run, batch, output, signal) {
           }
           const temporaryCopy = full.dataUrl || await readPhotoData(full, signal);
           if (signal?.aborted) break;
-          result = await submitPhotoWithRecovery(run, upload, batch.sender, temporaryCopy, label, signal);
+          result = await submitPhotoWithRecovery(run, upload, sender, temporaryCopy, label, signal);
         } catch (error) {
           throw new Error(result.error + ' ' + error.message);
         }
@@ -793,10 +852,15 @@ async function scanPhotos(run, batch, output, signal) {
       } else if (result.code) {
         added++;
         log(label + ' · Có mã ' + result.code + ', đã lưu bằng chứng #' + result.id + '.');
+        if (batch.reverseLookup && result.quickcode !== 'counted') {
+          log(label + (result.quickcode === 'pending' ? ' · Chờ đồng bộ QuickCode.'
+            : ' · QuickCode chưa có mục khớp duy nhất.'));
+        }
       } else {
         blank++;
         log(label + ' · Chưa tìm thấy mã, đã lưu bằng chứng #' + result.id + '.');
       }
+      batch.scanned?.add(photo.id);
     } catch (error) {
       if (signal?.aborted) break;
       failures++;
@@ -821,10 +885,14 @@ scan.addEventListener('click', async () => {
     status.textContent = 'Hãy nhập tên người gửi và tên nhóm hoặc cuộc trò chuyện.';
     return;
   }
-  const batch = {photos: selectedPhotos(), sender, conversation: conversation || 'Zalo Web · ' + sender};
+  const closingMarker = preview.markers?.at(-1) || '';
+  const batch = {
+    photos: selectedPhotos(), sender, conversation: conversation || 'Zalo Web · ' + sender,
+    closingMarker: /^#OCR-[A-Z0-9]{12}$/.test(closingMarker) ? closingMarker : ''
+  };
   if (!batch.photos.length) return;
   busy = true;
-  scan.disabled = check.disabled = clearDraft.disabled = findMarkers.disabled = runBatch.disabled = true;
+  scan.disabled = check.disabled = clearDraft.disabled = findMarkers.disabled = runBatch.disabled = runReverse.disabled = true;
   const inputs = Array.from(form.querySelectorAll('input, select'));
   inputs.forEach(input => { input.disabled = true; });
   try {
@@ -842,7 +910,7 @@ scan.addEventListener('click', async () => {
   } finally {
     busy = false;
     inputs.forEach(input => { input.disabled = false; });
-    check.disabled = clearDraft.disabled = findMarkers.disabled = runBatch.disabled = false;
+    check.disabled = clearDraft.disabled = findMarkers.disabled = runBatch.disabled = runReverse.disabled = false;
     scan.disabled = !selectedPhotos().length;
     saveState();
   }
