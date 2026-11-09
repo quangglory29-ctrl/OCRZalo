@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <title>Quét ảnh Zalo</title>
+  <style>
+    body { margin: 0; padding: 16px; font: 14px/1.45 system-ui, sans-serif; color: #14283b; background: #eef4f7; }
+    h1 { font-size: 18px; }
+    h2 { font-size: 16px; }
+    label { display: grid; gap: 4px; margin: 8px 0; }
+    label.checkbox { display: flex; align-items: center; gap: 6px; }
+    input, button, select { padding: 6px; font: inherit; }
+    [hidden] { display: none !important; }
+    #sample { display: block; max-width: 150px; max-height: 150px; margin: 8px 0; }
+    #status { overflow-wrap: anywhere; }
+    #log { max-height: 300px; overflow: auto; padding-left: 24px; overflow-wrap: anywhere; }
+    #log li { margin-bottom: 7px; }
+    .toolbar { display: flex; gap: 8px; flex-wrap: wrap; }
+    form, section { background: white; padding: 12px; border: 1px solid #dbe4ec; border-radius: 8px; margin-top: 12px; }
+    #source { color: #52677b; }
+    #batch-status { white-space: pre-line; background: #eef6f7; border-radius: 6px; padding: 8px; }
+    #batch-status:empty { display: none; }
+    #batch-status.scan-error { background: #fff1f0; color: #842020; border: 1px solid #db8787; }
+    .navigation { display: flex; gap: 12px; flex-wrap: wrap; padding: 8px 0; }
+    .navigation a { color: #075e65; font-weight: 650; }
+    summary { cursor: pointer; font-weight: 650; }
+  </style>
+</head>
+<body>
+  <h1>Quét ảnh giữa hai mốc</h1>
+  <p>Phiên bản 0.7.17</p>
+  <nav class="navigation" aria-label="Kết quả quét">
+    <a id="results-link" href="http://127.0.0.1:5000/nhan-anh" target="_blank" rel="noopener">Số liệu OCR và QuickCode ↗</a>
+    <a href="#scan-log">Nhật ký quét</a>
+  </nav>
+  <div class="toolbar">
+    <button type="button" id="show-zalo">Đến tab Zalo</button>
+    <button type="button" id="clear-draft" title="Xóa ô đã nhập, vùng xem trước và nhật ký của bảng này">Xóa dữ liệu tạm</button>
+  </div>
+  <p id="source"></p>
+  <form id="batch">
+    <h2>Quét chat riêng</h2>
+    <label>Phạm vi quét
+      <select id="category"><option value="current">Chỉ quét chat đang mở</option><option>Ưu tiên</option><option>Khác</option></select>
+    </label>
+    <label id="chat-limit-field" hidden>Số chat đầu tiên <input id="chat-limit" type="number" min="1" max="100" value="5" required disabled></label>
+    <label class="checkbox"><input id="skip-groups" type="checkbox" checked> Bỏ qua chat nhóm</label>
+    <p>Tiện ích kiểm tra từng chat trước và chỉ gửi mốc mới khi thấy ít nhất một ảnh do người kia gửi trong phạm vi quét. Nếu quét lỗi, mốc mới sẽ được bỏ qua ở lượt sau. Mốc đầu dùng để bắt đầu tính ảnh cho lượt sau.</p>
+    <div class="toolbar">
+      <button type="button" id="new-marker">Tạo và sao chép mốc</button>
+      <button id="run-batch">Kiểm tra ảnh và quét</button>
+      <button type="button" id="stop-batch" style="color:#a12727;font-weight:650" disabled>Dừng khẩn cấp</button>
+    </div>
+    <label id="generated-field" hidden>Mốc vừa tạo <input id="generated-marker" readonly></label>
+    <p id="batch-status" role="status"></p>
+  </form>
+  <section id="scan-log"><h2>Nhật ký quét</h2><ol id="log" aria-label="Nhật ký quét, mới nhất ở trên"></ol></section>
+  <section><details>
+  <summary>Quét thủ công giữa hai mốc</summary>
+  <p>Mở chat và cuộn để tải đủ vùng giữa hai mã mốc.</p>
+  <form id="preview">
+    <label>Tên người gửi trong chat <input id="sender" required maxlength="200"></label>
+    <label>Tên nhóm hoặc cuộc trò chuyện <input id="conversation" maxlength="200" placeholder="Chat riêng có thể để trống"></label>
+    <label>Mã mốc cũ <input id="older" required maxlength="100"></label>
+    <label>Mã mốc mới <input id="newer" required maxlength="100"></label>
+    <label id="group-sender-field" hidden>Chọn người gửi trong nhóm
+      <select id="group-sender"></select>
+    </label>
+    <p id="sender-hint" hidden>Chọn ID theo ảnh mẫu, rồi kiểm tra tên người gửi đã nhập phía trên.</p>
+    <img id="sample" alt="Ảnh mẫu của người gửi đang chọn" hidden>
+    <button type="button" id="find-markers">Tự tìm hai mốc</button>
+    <button id="check">Xem trước</button>
+    <button type="button" id="scan" disabled>Quét và lưu</button>
+  </form>
+  <p id="status" role="status"></p>
+  </details></section>
+  <script src="batch.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

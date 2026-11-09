@@ -1,0 +1,750 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>QuickCode</title>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#f0f0ee;color:#1a1a1a;min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:0 8px 24px;gap:10px}
+.card{background:#fff;border-radius:12px;border:1px solid #e5e5e5;padding:14px 16px;width:100%;max-width:460px;box-shadow:0 2px 8px rgba(0,0,0,0.07)}
+.card.sticky-top{position:sticky;top:0px;z-index:10;box-shadow:0 4px 16px rgba(0,0,0,0.13)}
+h1{font-size:15px;font-weight:700;margin-bottom:10px}
+h2{font-size:14px;font-weight:700}
+.lbl{font-size:12px;color:#777;white-space:nowrap}
+input[type="text"]{flex:1;padding:5px 9px;font-size:13px;border-radius:7px;border:1px solid #ddd;background:#fafafa;color:#1a1a1a;outline:none;min-width:0}
+input[type="text"]:focus{border-color:#999;background:#fff}
+.stepper{display:inline-flex;align-items:center;border:1px solid #ddd;border-radius:7px;overflow:hidden;background:#fafafa}
+.sb{width:28px;height:30px;border:none;background:transparent;color:#555;font-size:15px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;transition:background .1s}
+.sb:hover{background:#ececec}
+.sb:disabled{color:#ccc;cursor:default}
+.stepper input[type="number"]{width:48px;padding:0 2px;font-size:13px;border:none;border-left:1px solid #ddd;border-right:1px solid #ddd;background:transparent;text-align:center;color:#1a1a1a;outline:none;height:30px}
+.stepper.sm .sb{width:22px;height:26px;font-size:13px}
+.stepper.sm input[type="number"]{width:38px;height:26px;font-size:12px}
+.row2{display:flex;align-items:center;gap:10px;margin-bottom:7px}
+.divider{border:none;border-top:1px solid #f0f0f0;margin:10px 0}
+.btn-gen{width:100%;padding:9px;font-size:14px;font-weight:600;border-radius:8px;border:none;background:#1a1a1a;color:#fff;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px;margin:10px 0 8px;transition:opacity .15s}
+.btn-gen:hover{opacity:.82}
+.result-area{display:flex;flex-direction:column;gap:6px}
+.result-item{display:flex;align-items:center;gap:8px;background:#fafafa;border-radius:8px;padding:7px 10px;border:1px solid #eee}
+.result-code{flex:1;font-family:'Courier New',monospace;font-size:14px;font-weight:700;letter-spacing:.1em;color:#1a1a1a;word-break:break-all}
+.btn-copy{font-size:11px;padding:3px 10px;border-radius:99px;border:1px solid #ddd;background:#fff;color:#666;cursor:pointer;white-space:nowrap;transition:all .12s}
+.btn-copy:hover,.btn-copy.copied{background:#e8f5e9;color:#2e7d32;border-color:#a5d6a7}
+.empty-hint{text-align:center;color:#ccc;font-size:13px;padding:1rem 0}
+.toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:#1a1a1a;color:#fff;padding:7px 18px;border-radius:99px;font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none;white-space:nowrap;z-index:999}
+.toast.show{opacity:1}
+
+/* ref manager */
+.ref-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+.json-controls{display:flex;align-items:center;gap:8px;margin:-2px 0 10px}
+#ocrMatchingControls[hidden]{display:none}
+.json-status{font-size:11px;color:#888;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.json-locked{pointer-events:none;opacity:.5}
+.btn-add-ref:disabled{opacity:.5;cursor:not-allowed}
+.ref-search-group{display:flex;align-items:center;width:100%;margin-bottom:9px;padding:0 10px;border:1px solid #ced4da;border-radius:6px;background:#fff;color:#6c757d;transition:border-color .15s,box-shadow .15s}
+.ref-search-group:focus-within{border-color:#86b7fe;box-shadow:0 0 0 3px rgba(13,110,253,.18)}
+.ref-search-icon{font-size:14px;line-height:1}
+.ref-search{flex:1;width:100%;min-width:0;padding:8px;border:0!important;outline:0!important;background:transparent!important;color:#212529;font-size:14px}
+.ref-search::placeholder{color:#6c757d;opacity:1}
+.btn-add-ref{font-size:12px;padding:4px 12px;border-radius:99px;border:1px solid #ddd;background:#fff;color:#444;cursor:pointer;transition:all .12s}
+.btn-add-ref:hover{background:#1a1a1a;color:#fff;border-color:#1a1a1a}
+.add-form{display:none;background:#fafafa;border-radius:9px;border:1px solid #eee;padding:10px;margin-bottom:10px;flex-direction:column;gap:7px}
+.add-form.visible{display:flex}
+.add-form-row{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+.add-form input[type="text"]{flex:1;min-width:120px}
+.add-form-hint{font-size:11px;color:#aaa}
+.add-form-actions{display:flex;gap:6px}
+.btn-save{padding:5px 14px;font-size:13px;font-weight:600;border-radius:7px;border:none;background:#1a1a1a;color:#fff;cursor:pointer}
+.btn-save:hover{opacity:.8}
+.btn-cancel{padding:5px 12px;font-size:13px;border-radius:7px;border:1px solid #ddd;background:#fff;color:#666;cursor:pointer}
+
+/* ref list */
+.ref-list{display:flex;flex-direction:column;gap:7px}
+.ref-item{border:1px solid #eee;border-radius:10px;padding:9px 11px;background:#fafafa;transition:box-shadow .15s,opacity .15s}
+.ref-item.c-yellow{border-color:#f59e0b;background:#fffbeb}
+.ref-item.c-red{border-color:#ef4444;background:#fef2f2}
+.ref-item.c-full{border-color:#9ca3af;background:#f3f4f6;opacity:.72}
+.ref-item.locked{opacity:.6}
+.ref-item.dragging{opacity:.4;box-shadow:0 4px 16px rgba(0,0,0,.18)}
+.ref-item.drag-over{box-shadow:0 0 0 2px #1a1a1a}
+
+.ref-row1{display:flex;align-items:center;gap:5px;margin-bottom:5px}
+.drag-handle{cursor:grab;color:#ccc;font-size:14px;padding:0 2px;user-select:none;flex-shrink:0}
+.drag-handle:active{cursor:grabbing}
+.ref-name{font-size:13px;font-weight:700;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.badge{font-size:10px;font-weight:700;padding:1px 7px;border-radius:99px;white-space:nowrap}
+.b-ok{background:#d1fae5;color:#065f46}
+.b-warn{background:#fef3c7;color:#92400e}
+.b-danger{background:#fee2e2;color:#991b1b}
+.b-full{background:#e5e7eb;color:#374151}
+.b-lock{background:#e0e7ff;color:#3730a3}
+.b-stop{background:#fff7ed;color:#c2410c}
+
+.prog-wrap{background:#e5e5e5;border-radius:99px;height:4px;margin-bottom:7px;overflow:hidden}
+.prog-bar{height:100%;border-radius:99px;transition:width .3s;background:#22c55e}
+.prog-bar.warn{background:#f59e0b}
+.prog-bar.danger{background:#ef4444}
+.prog-bar.full{background:#9ca3af}
+.prog-bar.locked-bar{background:#818cf8}
+
+.ref-row2{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.ref-count{font-size:11px;color:#888;flex:1;min-width:60px}
+.ref-count strong{color:#1a1a1a}
+
+/* inline editable stepper */
+.istepper{display:inline-flex;align-items:center;border:1px solid #ddd;border-radius:6px;overflow:hidden;background:#fff}
+.isb{width:22px;height:26px;border:none;background:transparent;color:#555;font-size:13px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;transition:background .1s}
+.isb:hover{background:#ececec}
+.isb:disabled{color:#ccc;cursor:default}
+.isv{width:40px;text-align:center;font-size:12px;font-weight:700;border:none;border-left:1px solid #ddd;border-right:1px solid #ddd;height:26px;color:#1a1a1a;padding:0 2px;outline:none;background:#fff}
+.isv:focus{background:#f0f4ff}
+
+/* action buttons */
+.ab{font-size:11px;padding:3px 8px;border-radius:6px;border:1px solid #ddd;background:#fff;color:#666;cursor:pointer;transition:all .12s;white-space:nowrap;display:inline-flex;align-items:center;gap:2px}
+.ab:hover{background:#f5f5f3}
+.ab.del:hover{background:#fee2e2;color:#dc2626;border-color:#fca5a5}
+.ab:disabled{opacity:.4;cursor:not-allowed}
+.ab.copy-ref{background:#f0f9ff;color:#0369a1;border-color:#bae6fd;font-weight:600}
+.ab.copy-ref:hover{background:#e0f2fe;border-color:#7dd3fc}
+.ab.copy-ref.big{padding:5px 14px;font-size:13px}
+.ref-left{display:flex;align-items:center;gap:5px;width:228px;flex-shrink:0}
+.ref-right{display:flex;flex-direction:row;align-items:center;gap:5px;flex-shrink:0}
+.ref-row2{align-items:center;flex-wrap:nowrap;justify-content:flex-start;gap:0}
+.ref-count{font-size:11px;color:#888;white-space:nowrap}
+.istepper{display:inline-flex;align-items:center;border:1px solid #ddd;border-radius:5px;overflow:hidden;background:#fff}
+.isb{width:18px;height:20px;font-size:12px}
+.isv{width:42px;height:22px;font-size:11px;padding:0}
+.ab.lock-on{background:#e0e7ff;color:#3730a3;border-color:#a5b4fc}
+.ab.lock-on:hover{background:#c7d2fe}
+.ab.stop-on{background:#fff7ed;color:#c2410c;border-color:#fdba74}
+.ab.stop-on:hover{background:#fed7aa}
+.ab.lock-on:hover{background:#c7d2fe}
+
+.ref-last{font-size:10px;color:#aaa;margin-top:5px;font-family:'Courier New',monospace;letter-spacing:.06em}
+.ref-last span{color:#555;font-weight:700}
+.ref-empty{text-align:center;color:#ccc;font-size:13px;padding:1.5rem 0}
+.ref-menu-wrap{position:relative;display:inline-block}
+.btn-menu{font-size:12px;padding:4px 10px;border-radius:99px;border:1px solid #ddd;background:#fff;color:#666;cursor:pointer;transition:all .12s}
+.btn-menu:hover{background:#f5f5f3}
+.dropdown{display:none;position:absolute;right:0;top:calc(100% + 4px);background:#fff;border:1px solid #e5e5e5;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.12);min-width:200px;z-index:50;overflow:hidden}
+.dropdown.show{display:block}
+.dd-item{display:block;width:100%;padding:8px 14px;font-size:13px;text-align:left;border:none;background:#fff;color:#444;cursor:pointer;transition:background .1s}
+.dd-item:hover{background:#fef2f2;color:#dc2626}
+.dd-sep{border:none;border-top:1px solid #f0f0f0;margin:2px 0}
+
+/* confirm overlay */
+.overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:100;align-items:center;justify-content:center}
+.overlay.show{display:flex}
+.confirm-box{background:#fff;border-radius:12px;padding:20px;max-width:280px;width:90%;box-shadow:0 8px 32px rgba(0,0,0,.18);text-align:center}
+.confirm-box p{font-size:14px;margin-bottom:14px;line-height:1.5}
+.confirm-btns{display:flex;gap:8px;justify-content:center}
+.cb-cancel{padding:7px 18px;border-radius:8px;border:1px solid #ddd;background:#fff;color:#555;cursor:pointer;font-size:13px}
+.cb-ok{padding:7px 18px;border-radius:8px;border:none;background:#ef4444;color:#fff;cursor:pointer;font-size:13px;font-weight:600}
+</style>
+</head>
+<body>
+
+<div class="card sticky-top">
+  <h1>🎲 Random Mã Ngẫu Nhiên</h1>
+  <div style="display:flex;align-items:flex-end;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+    <span class="lbl" style="flex:1">Mốc OCR · #OCR- và 12 ký tự</span>
+    <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+      <div style="display:flex;flex-direction:column;align-items:center;gap:2px">
+        <span style="font-size:9px;color:#aaa;font-weight:600;letter-spacing:.04em">SL</span>
+        <div class="stepper sm">
+          <button class="sb" data-t="cntInput" data-d="-1">−</button>
+          <input type="number" id="cntInput" min="1" max="500" value="1" style="width:36px">
+          <button class="sb" data-t="cntInput" data-d="1">+</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <button class="btn-gen" id="genBtn">⚡ Tạo mã ngẫu nhiên</button>
+  <div class="result-area" id="resultArea">
+    <div class="empty-hint">Nhấn nút trên để tạo mã</div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="ref-header">
+    <h2>🏦 Mã giới thiệu</h2>
+    <div style="display:flex;gap:6px;align-items:center">
+      <button class="btn-add-ref" id="btnShowAdd" disabled>+ Thêm mã</button>
+      <div class="ref-menu-wrap">
+        <button class="btn-menu" id="btnMenu" disabled>⋯</button>
+        <div class="dropdown" id="refDropdown">
+          <button class="dd-item" data-bulk="del-locked">🔒 Xoá mã đang khoá</button>
+          <button class="dd-item" data-bulk="del-stopped">⏹ Xoá mã đang dừng</button>
+          <button class="dd-item" data-bulk="del-full">📛 Xoá mã đã đầy</button>
+          <hr class="dd-sep">
+          <button class="dd-item" data-bulk="del-all">🗑️ Xoá tất cả</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="json-controls">
+    <button class="btn-add-ref" id="btnJsonFile">📄 Mở file JSON</button>
+    <button class="btn-add-ref" id="btnImportJson" hidden>Nhập file JSON</button>
+    <input id="importJsonFile" type="file" accept=".json,application/json" hidden>
+    <button class="btn-add-ref" id="btnExportJson" disabled>Tải JSON</button>
+    <span class="json-status" id="jsonStatus">Mở QuickCode.json để xem và lưu bản ghi</span>
+    <a id="sharedQuickCodeLink" href="http://127.0.0.1:8765/">Mở QuickCode đồng bộ với bot</a>
+  </div>
+  <div class="json-controls" id="ocrMatchingControls" hidden>
+    <label><input type="checkbox" id="strictMatching" checked disabled> So khớp nghiêm ngặt</label>
+    <span class="json-status" id="ocrMatchingStatus" role="status">Đang đọc chế độ so khớp…</span>
+  </div>
+  <div id="refDataArea" class="json-locked" inert>
+    <div class="add-form" id="addForm">
+      <div class="add-form-row">
+        <input type="text" id="refNameInput" placeholder="VD: S29 - Bac A Bank">
+        <div class="stepper">
+          <button class="sb" data-t="refLimitInput" data-d="-1">−</button>
+          <input type="number" id="refLimitInput" min="1" value="30">
+          <button class="sb" data-t="refLimitInput" data-d="1">+</button>
+        </div>
+      </div>
+      <div class="add-form-hint">Hạn ngạch tối đa</div>
+      <div class="add-form-actions">
+        <button class="btn-save" id="btnSaveRef">Lưu</button>
+        <button class="btn-cancel" id="btnCancelRef">Huỷ</button>
+      </div>
+    </div>
+    <label class="ref-search-group">
+      <span class="ref-search-icon" aria-hidden="true">⌕</span>
+      <input class="ref-search" type="search" id="refSearchInput" placeholder="Tìm theo tên..." aria-label="Tìm mã giới thiệu theo tên">
+    </label>
+    <div class="ref-list" id="refList">
+      <div class="ref-empty">Mở file JSON để tải danh sách mã.</div>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="overlay">
+  <div class="confirm-box">
+    <p id="confirmMsg"></p>
+    <div class="confirm-btns">
+      <button class="cb-cancel" id="cbCancel">Huỷ</button>
+      <button class="cb-ok" id="cbOk">Xoá</button>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+// card-1 stepper
+document.addEventListener('click',e=>{
+  const b=e.target.closest('.sb');
+  if(!b||!b.dataset.t)return;
+  const inp=document.getElementById(b.dataset.t);
+  if(!inp)return;
+  const mn=parseInt(inp.min)||1,mx=parseInt(inp.max)||99999;
+  inp.value=Math.min(mx,Math.max(mn,(parseInt(inp.value)||0)+parseInt(b.dataset.d)));
+});
+
+function randomOcrMarker(){
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  const values = crypto.getRandomValues(new Uint32Array(12));
+  let marker = '#OCR-';
+  for (const value of values) marker += alphabet[value % alphabet.length];
+  return marker;
+}
+function showToast(msg){const t=document.getElementById('toast');t.textContent=msg;t.classList.add('show');clearTimeout(t._t);t._t=setTimeout(()=>t.classList.remove('show'),2000);}
+function copyText(text,btn){
+  const done=()=>{if(btn){btn.textContent='✓';btn.classList.add('copied');setTimeout(()=>{btn.textContent='Copy';btn.classList.remove('copied');},2000);}showToast('✓ Đã copy: '+(text.length>24?text.slice(0,24)+'…':text));};
+  if(navigator.clipboard)navigator.clipboard.writeText(text).then(done).catch(()=>fb(text,done));else fb(text,done);
+}
+function fb(text,cb){const ta=document.createElement('textarea');ta.value=text;ta.style.cssText='position:fixed;opacity:0;top:0;left:0';document.body.appendChild(ta);ta.select();try{document.execCommand('copy');cb();}catch(e){}document.body.removeChild(ta);}
+
+document.getElementById('genBtn').addEventListener('click',()=>{
+  const cnt=Math.max(1,Math.min(500,parseInt(document.getElementById('cntInput').value)||1));
+  const area=document.getElementById('resultArea');area.innerHTML='';
+  const seen=new Set(),codes=[];
+  while(codes.length<cnt){const c=randomOcrMarker();if(!seen.has(c)){seen.add(c);codes.push(c);}}
+  codes.forEach((code,i)=>{
+    const item=document.createElement('div');item.className='result-item';
+    const num=document.createElement('span');num.style.cssText='font-size:11px;color:#ccc;min-width:16px;text-align:right;';num.textContent=codes.length>1?(i+1):'';
+    const codeEl=document.createElement('span');codeEl.className='result-code';codeEl.textContent=code;
+    const copyBtn=document.createElement('button');copyBtn.className='btn-copy';copyBtn.textContent='Copy';
+    copyBtn.addEventListener('click',()=>copyText(code,copyBtn));
+    item.appendChild(num);item.appendChild(codeEl);item.appendChild(copyBtn);area.appendChild(item);
+  });
+  if(codes.length===1)copyText(codes[0],area.querySelector('.btn-copy'));
+});
+
+// ── Referral Manager ──
+let refs=[],editingId=null,jsonFileHandle=null,fileSyncReady=false,fileWriteQueue=Promise.resolve();
+const sharedQuickCode=location.origin==='http://127.0.0.1:8765';
+let localFileText=null,sharedRevision=null,sharedEditRevision=null,sharedEpoch=0,sharedSaves=0;
+function setJsonStatus(text){document.getElementById('jsonStatus').textContent=text;}
+function setJsonReady(ready){
+  fileSyncReady=ready;
+  document.getElementById('refDataArea').inert=!ready;
+  document.getElementById('refDataArea').classList.toggle('json-locked',!ready);
+  document.getElementById('btnShowAdd').disabled=!ready;
+  document.getElementById('btnMenu').disabled=!ready;
+  document.getElementById('btnExportJson').disabled=!ready;
+}
+function parseJsonRefs(text){
+  const data=JSON.parse(text);
+  if(!Array.isArray(data)||!data.every(r=>r&&typeof r==='object'&&typeof r.id==='string'&&typeof r.name==='string'&&Number.isFinite(r.limit)&&Number.isFinite(r.used))){
+    throw new Error('File JSON không đúng định dạng danh sách mã QuickCode.');
+  }
+  return data;
+}
+async function writeJsonFile(handle,text){
+  const writable=await handle.createWritable();
+  await writable.write(text);
+  await writable.close();
+}
+function applySharedView(view){
+  refs=view.refs;
+  sharedRevision=view.revision;
+  sharedEditRevision=view.edit_revision;
+  setJsonReady(true);
+  setJsonStatus('Đang đồng bộ QuickCode.json với bot');
+  renderRefs();
+}
+async function refreshSharedRefs(){
+  if(sharedSaves||dragSrc||document.activeElement?.classList.contains('isv'))return;
+  const revision=sharedRevision,epoch=sharedEpoch;
+  try{
+    const response=await fetch('/api/quickcode',{cache:'no-store'});
+    const view=await response.json();
+    if(sharedSaves||sharedEpoch!==epoch||sharedRevision!==revision||dragSrc||
+       document.activeElement?.classList.contains('isv'))return;
+    if(!response.ok)throw new Error(view.error);
+    if(!fileSyncReady||view.revision!==sharedRevision)applySharedView(view);
+  }catch(error){
+    if(!sharedSaves&&sharedEpoch===epoch&&sharedRevision===revision){
+      setJsonReady(false);
+      setJsonStatus(error.message || 'Chưa đọc được QuickCode.json');
+    }
+  }
+}
+function saveSharedRefs(){
+  const snapshot=JSON.stringify(refs),epoch=sharedEpoch;
+  sharedSaves++;
+  fileWriteQueue=fileWriteQueue.then(async()=>{
+    if(epoch!==sharedEpoch)return;
+    const response=await fetch('/api/quickcode',{
+      method:'PUT',headers:{'Content-Type':'application/json'},
+      body:`{"refs":${snapshot},"edit_revision":${JSON.stringify(sharedEditRevision)}}`
+    });
+    const view=await response.json();
+    if(response.status===409){
+      sharedEpoch++;
+      applySharedView(view);
+      showToast('Dữ liệu đã được sửa ở tab khác. Hãy thực hiện lại thao tác.');
+      return;
+    }
+    if(!response.ok)throw new Error(view.error);
+    sharedRevision=view.revision;
+    sharedEditRevision=view.edit_revision;
+    if(sharedSaves===1)applySharedView(view);
+  }).catch(error=>{
+    sharedEpoch++;
+    setJsonReady(false);
+    setJsonStatus('Lỗi lưu QuickCode.json · đang chờ kết nối lại');
+    showToast('Không lưu được thay đổi. Hãy thử lại khi trang đã kết nối.');
+    console.error(error);
+  }).finally(()=>sharedSaves--);
+}
+function saveRefs(){
+  if(sharedQuickCode){saveSharedRefs();return;}
+  if(!jsonFileHandle||!fileSyncReady){
+    showToast('⚠ Hãy mở file JSON trước');
+    return;
+  }
+  const handle=jsonFileHandle,snapshot=JSON.stringify(refs,null,2);
+  fileWriteQueue=fileWriteQueue.then(async()=>{
+    if(jsonFileHandle!==handle||!fileSyncReady)return;
+    const current=await (await handle.getFile()).text();
+    if(current!==localFileText)throw new Error('File JSON đã thay đổi từ bên ngoài.');
+    await writeJsonFile(handle,snapshot);
+    localFileText=snapshot;
+    setJsonStatus('Đã lưu vào: '+handle.name);
+  }).catch(error=>{
+    if(jsonFileHandle===handle){
+      setJsonReady(false);
+      setJsonStatus('Lỗi ghi file JSON · hãy mở lại file');
+    }
+    console.error('Không thể ghi file JSON:',error);
+    showToast('⚠ Không lưu được file JSON');
+  });
+}
+function hasDuplicateRefName(name){
+  const normalizedName=name.normalize('NFC').toLowerCase();
+  return refs.some(r=>r.id!==editingId&&r.name.normalize('NFC').toLowerCase()===normalizedName);
+}
+function normalizeSearchText(text){
+  return text.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+}
+
+async function activateJsonFile(handle){
+  const permission=await handle.requestPermission({mode:'readwrite'});
+  if(permission!=='granted')throw new Error('Chưa được cấp quyền đọc và ghi file JSON.');
+  await fileWriteQueue;
+  const file=await handle.getFile();
+  const text=await file.text();
+  const loadedRefs=parseJsonRefs(text);
+  refs=loadedRefs;
+  jsonFileHandle=handle;
+  localFileText=text;
+  setJsonReady(true);
+  setJsonStatus('Đã đọc từ: '+handle.name);
+  renderRefs();
+}
+
+function renderRefs(){
+  const _sy=window.scrollY;
+  const list=document.getElementById('refList');
+  const query=normalizeSearchText(document.getElementById('refSearchInput').value);
+  const visibleRefs=query?refs.filter(r=>normalizeSearchText(r.name).includes(query)):refs;
+  if(!refs.length){list.innerHTML='<div class="ref-empty">Chưa có mã nào. Bấm "+ Thêm mã".</div>';return;}
+  if(!visibleRefs.length){list.innerHTML='<div class="ref-empty">Không tìm thấy tên phù hợp.</div>';return;}
+  list.innerHTML='';
+  visibleRefs.forEach((r,idx)=>{
+    const isLocked=!!r.locked;
+    const pct=r.limit>0?r.used/r.limit:0,rem=r.limit-r.used;
+    const isFull=r.used>=r.limit,isDanger=!isFull&&pct>=0.8,isWarn=!isFull&&!isDanger&&pct>=0.6;
+    const ic=isLocked?'':isFull?'c-full':isDanger?'c-red':isWarn?'c-yellow':'';
+    const bc=isLocked?'locked-bar':isFull?'full':isDanger?'danger':isWarn?'warn':'';
+    const bdg=isLocked?'b-lock':isFull?'b-full':isDanger?'b-danger':isWarn?'b-warn':'b-ok';
+    const btxt=isLocked?'🔒 Khoá':isFull?'Đã đầy':isDanger?'Sắp đầy':isWarn?'Chú ý':'Còn slot';
+
+    const div=document.createElement('div');
+    div.className='ref-item'+(ic?' '+ic:'')+(isLocked?' locked':'');
+    div.dataset.id=r.id;
+    div.draggable=true;
+
+    div.innerHTML=
+      '<div class="ref-row1">'+
+        '<span class="drag-handle" title="Kéo để sắp xếp">⠿</span>'+
+        '<span class="ref-name" title="'+r.name+'">'+r.name+'</span>'+
+        '<span class="badge '+bdg+'">'+btxt+'</span>'+(r.stopped?'<span class="badge b-stop" style="margin-left:3px">🛑 Đã dừng</span>':'')+
+
+      '</div>'+
+      '<div class="prog-wrap"><div class="prog-bar '+bc+'" style="width:'+Math.min(pct*100,100).toFixed(1)+'%"></div></div>'+
+      '<div class="ref-row2">'+
+        '<div class="ref-left">'+
+          '<button class="ab copy-ref big" data-a="cpy" data-id="'+r.id+'"'+(isLocked?' disabled':'')+' title="Copy tên mã">📋 Copy</button>'+
+          '<button class="ab'+(isLocked?' lock-on':'')+'" data-a="lock" data-id="'+r.id+'" title="'+(isLocked?'Mở khoá':'Khoá mã')+'">'+(isLocked?'🔒':'🔓')+'</button>'+
+          '<button class="ab" data-a="edit" data-id="'+r.id+'"'+(isLocked?' disabled':'')+' title="Sửa">✏️</button>'+
+          '<button class="ab del" data-a="del" data-id="'+r.id+'"'+(isLocked?' disabled':'')+' title="Xoá">🗑️</button>'+
+          '<button class="ab'+(r.stopped?' stop-on':'')+'"'+(isLocked?' disabled':'')+' data-a="stop" data-id="'+r.id+'" title="'+(r.stopped?'Bỏ dừng':'Báo dừng')+'">⏹</button>'+
+        '</div>'+
+        '<div class="ref-right">'+
+          '<div class="istepper">'+
+            '<button class="isb" data-a="dec" data-id="'+r.id+'"'+(r.used<=0||isLocked?' disabled':'')+'>−</button>'+
+            '<input class="isv" type="number" min="0" value="'+r.used+'" data-id="'+r.id+'"'+(isLocked?' disabled':'')+'>'+
+            '<button class="isb" data-a="inc" data-id="'+r.id+'"'+(isLocked?' disabled':'')+'>+</button>'+
+          '</div>'+
+          '<span class="ref-count"><strong>'+r.used+'</strong>/'+r.limit+(isLocked?'':(rem>=0?' · còn <strong>'+rem+'</strong>':' · dư <strong>'+(-rem)+'</strong>'))+'</span>'+
+        '</div>'+
+      '</div>'+
+      (r.lastCode?'<div class="ref-last">Vừa tạo: <span>'+r.lastCode+'</span></div>':'');
+    list.appendChild(div);
+  });
+
+  // editable isv inputs
+  list.querySelectorAll('.isv').forEach(inp=>{
+    inp.addEventListener('change',()=>{
+      const id=inp.dataset.id;
+      const r=refs.find(x=>x.id===id);
+      if(!r||r.locked)return;
+      let v=parseInt(inp.value);
+      if(isNaN(v)||v<0)v=0;
+      r.used=v;inp.value=v;
+      saveRefs();renderRefs();
+    });
+    inp.addEventListener('keydown',e=>{if(e.key==='Enter')inp.blur();});
+  });
+
+  setupDrag(list);
+  window.scrollTo({top:_sy,behavior:'instant'});
+}
+
+document.getElementById('refSearchInput').addEventListener('input',renderRefs);
+
+// ── Drag & Drop ──
+let dragSrc=null,_scrollTimer=null,_savedScroll=null;
+
+function _autoScroll(e){
+  const ZONE=160;
+  const y=e.clientY,vh=window.innerHeight;
+  cancelAnimationFrame(_scrollTimer);
+  if(y<ZONE){
+    const speed=Math.round((1-(y/ZONE))*28)+4;
+    const step=()=>{window.scrollBy(0,-speed);_scrollTimer=requestAnimationFrame(step);};
+    _scrollTimer=requestAnimationFrame(step);
+  } else if(y>vh-ZONE){
+    const speed=Math.round(((y-(vh-ZONE))/ZONE)*28)+4;
+    const step=()=>{window.scrollBy(0,speed);_scrollTimer=requestAnimationFrame(step);};
+    _scrollTimer=requestAnimationFrame(step);
+  }
+}
+function _stopScroll(){cancelAnimationFrame(_scrollTimer);}
+
+function setupDrag(list){
+  list.querySelectorAll('.ref-item').forEach(item=>{
+    item.addEventListener('dragstart',e=>{
+      dragSrc=item;
+      item.classList.add('dragging');
+      e.dataTransfer.effectAllowed='move';
+      document.addEventListener('dragover',_onDocDragOver);
+    });
+    item.addEventListener('dragend',()=>{
+      item.classList.remove('dragging');
+      list.querySelectorAll('.ref-item').forEach(i=>i.classList.remove('drag-over'));
+      dragSrc=null;
+      _stopScroll();
+      document.removeEventListener('dragover',_onDocDragOver);
+    });
+    item.addEventListener('dragover',e=>{
+      e.preventDefault();
+      if(dragSrc&&dragSrc!==item){
+        list.querySelectorAll('.ref-item').forEach(i=>i.classList.remove('drag-over'));
+        item.classList.add('drag-over');
+      }
+    });
+    item.addEventListener('drop',e=>{
+      e.preventDefault();
+      _stopScroll();
+      if(!dragSrc||dragSrc===item)return;
+      const fromId=dragSrc.dataset.id,toId=item.dataset.id;
+      const fi=refs.findIndex(x=>x.id===fromId),ti=refs.findIndex(x=>x.id===toId);
+      if(fi<0||ti<0)return;
+      const [moved]=refs.splice(fi,1);
+      refs.splice(ti,0,moved);
+      saveRefs();renderRefs();
+    });
+  });
+}
+function _onDocDragOver(e){e.preventDefault();_autoScroll(e);}
+
+// ── Custom confirm ──
+let pendingDelId=null,pendingBulk=null;
+function showConfirm(msg,id){
+  pendingDelId=id;
+  document.getElementById('confirmMsg').textContent=msg;
+  document.getElementById('overlay').classList.add('show');
+}
+document.getElementById('cbCancel').addEventListener('click',()=>{pendingDelId=null;document.getElementById('overlay').classList.remove('show');});
+document.getElementById('cbOk').addEventListener('click',()=>{
+  if(pendingDelId){
+    refs=refs.filter(x=>x.id!==pendingDelId);saveRefs();renderRefs();showToast('Đã xoá');
+  } else if(pendingBulk){
+    const before=refs.length;
+    if(pendingBulk==='del-locked') refs=refs.filter(x=>!x.locked);
+    else if(pendingBulk==='del-stopped') refs=refs.filter(x=>!x.stopped);
+    else if(pendingBulk==='del-full') refs=refs.filter(x=>x.used<x.limit);
+    else if(pendingBulk==='del-all') refs=[];
+    saveRefs();renderRefs();showToast('Đã xoá '+(before-refs.length)+' mã');
+  }
+  pendingDelId=null;pendingBulk=null;
+  document.getElementById('overlay').classList.remove('show');
+});
+document.getElementById('overlay').addEventListener('click',e=>{
+  if(e.target===document.getElementById('overlay')){pendingDelId=null;document.getElementById('overlay').classList.remove('show');}
+});
+
+// ── Ref list events ──
+document.getElementById('refList').addEventListener('click',e=>{
+  const btn=e.target.closest('[data-a]');
+  if(!btn||btn.disabled)return;
+  const id=btn.dataset.id,a=btn.dataset.a;
+  const r=refs.find(x=>x.id===id);
+  if(!r)return;
+
+  // Khoá thì chặn mọi thao tác trừ unlock
+  if(r.locked && a!=='lock'){showToast('🔒 Mã đang bị khoá');return;}
+
+  if(a==='cpy'){
+    r.used++;saveRefs();renderRefs();
+    copyText(r.name,null);
+  } else if(a==='inc'){
+    r.used++;saveRefs();renderRefs();showToast('+1 → '+r.used+'/'+r.limit);
+  } else if(a==='dec'){
+    if(r.used<=0)return;
+    r.used--;saveRefs();renderRefs();showToast('−1 → '+r.used+'/'+r.limit);
+  } else if(a==='stop'){
+    r.stopped=!r.stopped;saveRefs();renderRefs();
+    showToast(r.stopped?'🛑 Đã báo dừng: '+r.name:'Bỏ dừng: '+r.name);
+  } else if(a==='lock'){
+    r.locked=!r.locked;saveRefs();renderRefs();
+    showToast(r.locked?'🔒 Đã khoá: '+r.name:'🔓 Đã mở khoá: '+r.name);
+  } else if(a==='edit'){
+    editingId=r.id;
+    _savedScroll=window.scrollY;
+    document.getElementById('refNameInput').value=r.name;
+    document.getElementById('refLimitInput').value=r.limit;
+    const form=document.getElementById('addForm');
+    form.classList.add('visible');
+    requestAnimationFrame(()=>{
+      form.scrollIntoView({behavior:'smooth',block:'nearest'});
+      document.getElementById('refNameInput').focus();
+    });
+  } else if(a==='del'){
+    showConfirm('Xoá mã "'+r.name+'"?',id);
+  }
+});
+
+// ── Add/edit form ──
+const importJsonFile = document.getElementById('importJsonFile');
+document.getElementById('btnImportJson').addEventListener('click', () => importJsonFile.click());
+importJsonFile.addEventListener('change', async () => {
+  const file = importJsonFile.files[0];
+  if (!sharedQuickCode || !file || sharedSaves) return;
+  sharedSaves++;
+  sharedEpoch++;
+  try {
+    const imported = parseJsonRefs(await file.text());
+    const replaceRevision = sharedRevision;
+    if (replaceRevision && !window.confirm('Thay dữ liệu QuickCode bằng ' + imported.length + ' mục từ file này? QuickCode sẽ lưu một bản sao dữ liệu hiện tại.')) return;
+    const response = await fetch('/api/quickcode', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({refs: imported, replace_revision: replaceRevision})
+    });
+    if (response.status === 405) {
+      throw new Error('QuickCode đang chạy bản cũ. Khởi động lại QuickCode rồi thử nhập file.');
+    }
+    const view = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(view.error || 'Không nhập được dữ liệu QuickCode.');
+    applySharedView(view);
+    showToast('✓ Đã nhập dữ liệu QuickCode');
+  } catch (error) {
+    showToast('⚠ ' + error.message);
+  } finally {
+    sharedSaves--;
+    importJsonFile.value = '';
+  }
+});
+document.getElementById('btnJsonFile').addEventListener('click',async()=>{
+  if(sharedQuickCode){await refreshSharedRefs();return;}
+  if(!window.showOpenFilePicker){
+    setJsonStatus('Cần Chrome hoặc Edge để mở và lưu trực tiếp file JSON');
+    showToast('⚠ Trình duyệt không hỗ trợ mở file để tự lưu');
+    return;
+  }
+  try{
+    const [handle]=await window.showOpenFilePicker({
+      multiple:false,
+      types:[{description:'File JSON',accept:{'application/json':['.json']}}]
+    });
+    await activateJsonFile(handle);
+    showToast('✓ Đã đọc dữ liệu từ '+handle.name);
+  }catch(error){
+    if(error.name==='AbortError')return;
+    console.error('Không thể chọn file JSON:',error);
+    setJsonStatus('Không đọc được file JSON');
+    showToast('⚠ Không đọc được file JSON');
+  }
+});
+document.getElementById('btnExportJson').addEventListener('click',()=>{
+  if(!fileSyncReady)return;
+  const blob=new Blob([JSON.stringify(refs,null,2)],{type:'application/json'});
+  const url=URL.createObjectURL(blob);
+  const link=document.createElement('a');
+  link.href=url;link.download='QuickCode.json';link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+});
+document.getElementById('btnShowAdd').addEventListener('click',()=>{
+  editingId=null;
+  document.getElementById('refNameInput').value='';
+  document.getElementById('refLimitInput').value='30';
+  document.getElementById('addForm').classList.add('visible');
+  document.getElementById('refNameInput').focus();
+});
+document.getElementById('btnCancelRef').addEventListener('click',()=>{editingId=null;document.getElementById('addForm').classList.remove('visible');});
+document.getElementById('btnSaveRef').addEventListener('click',()=>{
+  const name=document.getElementById('refNameInput').value.trim();
+  const limit=parseInt(document.getElementById('refLimitInput').value);
+  if(!name){showToast('⚠ Nhập tên mã');return;}
+  if(hasDuplicateRefName(name)){showToast('⚠ Tên mã đã tồn tại');return;}
+  if(!limit||limit<1){showToast('⚠ Nhập hạn ngạch');return;}
+  if(editingId){
+    const r=refs.find(x=>x.id===editingId);
+    if(r){r.name=name;r.limit=limit;}
+    showToast('Đã cập nhật');
+  } else {
+    refs.unshift({id:Date.now().toString(),name,limit,used:0,lastCode:'',locked:false});
+    showToast('Đã thêm mã');
+  }
+  editingId=null;saveRefs();renderRefs();
+  document.getElementById('addForm').classList.remove('visible');
+  if(_savedScroll!==null){window.scrollTo({top:_savedScroll,behavior:'instant'});_savedScroll=null;}
+});
+
+// dropdown menu
+document.getElementById('btnMenu').addEventListener('click',e=>{
+  e.stopPropagation();
+  document.getElementById('refDropdown').classList.toggle('show');
+});
+document.addEventListener('click',()=>document.getElementById('refDropdown').classList.remove('show'));
+
+document.getElementById('refDropdown').addEventListener('click',e=>{
+  const btn=e.target.closest('[data-bulk]');
+  if(!btn)return;
+  document.getElementById('refDropdown').classList.remove('show');
+  const act=btn.dataset.bulk;
+  let msg='';
+  if(act==='del-locked') msg='Xoá tất cả mã đang khoá?';
+  else if(act==='del-stopped') msg='Xoá tất cả mã đang dừng?';
+  else if(act==='del-full') msg='Xoá tất cả mã đã đầy?';
+  else if(act==='del-all') msg='Xoá TẤT CẢ mã giới thiệu?';
+  document.getElementById('confirmMsg').textContent=msg;
+  pendingBulk=act;
+  pendingDelId=null;
+  document.getElementById('overlay').classList.add('show');
+});
+
+setJsonReady(false);
+if(sharedQuickCode){
+  const strictMatching = document.getElementById('strictMatching');
+  const matchingStatus = document.getElementById('ocrMatchingStatus');
+  const showMatching = strict => {
+    strictMatching.checked = strict;
+    matchingStatus.textContent = strict ? 'Chỉ cộng mã khớp chính xác.'
+      : 'Cộng mã gần đúng khi chỉ có một mã gần nhất đủ điều kiện.';
+  };
+  async function readMatching(){
+    try{
+      const response = await fetch('/api/quickcode/settings', {cache:'no-store'});
+      if(!response.ok) throw new Error();
+      showMatching((await response.json()).strict_matching);
+      strictMatching.disabled = false;
+    }catch{
+      matchingStatus.textContent = 'Chưa đọc được chế độ. Hãy khởi động lại QuickCode.';
+    }
+  }
+  strictMatching.addEventListener('change', async ()=>{
+    const desired = strictMatching.checked;
+    strictMatching.disabled = true;
+    try{
+      const response = await fetch('/api/quickcode/settings', {
+        method:'PUT', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({strict_matching:desired})
+      });
+      if(!response.ok) throw new Error();
+      showMatching((await response.json()).strict_matching);
+      strictMatching.disabled = false;
+    }catch{
+      strictMatching.checked = !desired;
+      await readMatching();
+      if(!strictMatching.disabled) matchingStatus.textContent = 'Không lưu được thay đổi. Hãy thử lại.';
+    }
+  });
+  document.getElementById('ocrMatchingControls').hidden=false;
+  readMatching();
+  document.getElementById('btnImportJson').hidden=false;
+  document.getElementById('sharedQuickCodeLink').hidden=true;
+  document.getElementById('btnJsonFile').textContent='Làm mới';
+  setJsonStatus('Đang kết nối QuickCode.json…');
+  refreshSharedRefs();
+  setInterval(refreshSharedRefs,2000);
+}
+</script>
+</body>
+</html>

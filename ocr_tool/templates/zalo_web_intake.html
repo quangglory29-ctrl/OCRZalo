@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Số liệu OCR Zalo</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #eef4f7; color: #14283b; font: 15px/1.5 system-ui, sans-serif; }
+    header { background: #102a40; color: white; border-bottom: 4px solid #17a19a; padding: 16px 0; }
+    .wrap { width: min(1040px, calc(100% - 32px)); margin: auto; }
+    main { padding: 24px 0 40px; }
+    h1, h2 { margin: 0 0 10px; line-height: 1.25; }
+    h2 { font-size: 20px; }
+    p { margin: 8px 0; }
+    section { background: white; border: 1px solid #dbe4ec; border-radius: 12px; padding: 18px; margin-bottom: 16px; }
+    .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }
+    label { display: grid; gap: 4px; }
+    input, button { font: inherit; padding: 7px 10px; border-radius: 6px; border: 1px solid #a6b8c6; }
+    button { background: #075e65; color: white; border-color: #075e65; cursor: pointer; }
+    button:disabled { opacity: .55; cursor: default; }
+    a { color: #075e65; font-weight: 650; }
+    header a { color: #dcfffb; }
+    .actions { display: flex; gap: 14px; align-items: end; flex-wrap: wrap; margin: 12px 0; }
+    .top-links { display: flex; gap: 18px; flex-wrap: wrap; }
+    .sync-retry { margin-top: 5px; }
+    .sync-retry button { font-size: 13px; padding: 3px 7px; }
+    .matches { margin: 0; padding-left: 18px; }
+    .subtle { font-size: 13px; overflow-wrap: anywhere; }
+    summary { cursor: pointer; }
+    input { min-width: 0; max-width: 100%; }
+    .table-scroll { overflow: auto; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 9px 8px; text-align: left; border-bottom: 1px solid #dbe4ec; }
+    th { background: #eff5f8; white-space: nowrap; }
+    .muted { color: #52677b; }
+    #results { overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <header><nav class="wrap top-links" aria-label="Điều hướng">
+    <a href="{{ home }}">‹ Trang OCR</a>
+    <a href="#comparison">Đối chiếu mã</a>
+    <a href="#history-title">Nhật ký ảnh</a>
+    <a href="#intake-title">Thêm ảnh</a>
+  </nav></header>
+  <main class="wrap">
+    {% macro manual_upload() %}
+    <section>
+      <details id="intake-title">
+      <summary><strong>Thêm ảnh thủ công</strong></summary>
+      <p class="muted">Lưu ảnh từ tin nhắn gốc trên Zalo rồi chọn ảnh dưới đây. Nếu nhiều ảnh cùng người gửi, cuộc trò chuyện và giờ gửi, bạn có thể chọn cả lượt.</p>
+      <form id="intake-form">
+        <div class="fields">
+          <label>Nhóm hoặc cuộc trò chuyện <input name="conversation" maxlength="200" required></label>
+          <label>Người gửi trên Zalo <input name="sender" maxlength="200" required></label>
+          <label>Giờ gửi gốc theo giờ Việt Nam
+            <input name="sent_at" type="datetime-local" min="{{ today }}T00:00" max="{{ today }}T23:59" required>
+          </label>
+          <label>Ảnh gốc <input id="images" name="image" type="file" accept="image/png,image/jpeg,image/webp" multiple required></label>
+        </div>
+        <div class="actions"><button id="scan">Quét và lưu bằng chứng</button></div>
+      </form>
+      <p id="progress" role="status"></p>
+      <ol id="results" hidden></ol>
+      <p id="refresh" hidden><a href="{{ url_for('.index') }}">Xem số đếm và lịch sử mới nhất</a></p>
+      </details>
+    </section>
+    {% endmacro %}
+    <section aria-labelledby="comparison">
+      <h1 id="comparison">Số liệu OCR Zalo</h1>
+      <form method="get" class="actions">
+        <label>Ngày gửi <input name="day" type="date" value="{{ day }}" max="{{ today }}" required></label>
+        <button>Xem ngày</button>
+      </form>
+      <h2 id="scan-log">Nhật ký mã đọc được</h2>
+      {% if scan_log %}
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th>Giờ gửi</th><th>Mã đọc được</th><th>Người gửi</th><th>QuickCode</th></tr></thead>
+            <tbody>
+              {% for item, sync_status, can_retry in scan_log %}
+                <tr>
+                  <td>{{ item.sent_at[11:16] }}</td>
+                  <td><a href="{{ url_for('.evidence', photo_id=item.id) }}" target="_blank" rel="noopener">{{ item.code }}</a></td>
+                  <td>{{ item.sender }}</td>
+                  <td>{{ sync_status }}
+                    {% if can_retry %}
+                      <form class="sync-retry" method="post" action="{{ url_for('.retry_quickcode', photo_id=item.id) }}">
+                        <button>Thử đồng bộ</button>
+                      </form>
+                    {% endif %}
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        <nav class="actions" aria-label="Trang nhật ký mã">
+          {% if log_page > 1 %}<a href="{{ url_for('.index', day=day, code=code, log_page=log_page-1, _anchor='scan-log') }}">‹ Trước</a>{% endif %}
+          {% if more_log %}<a href="{{ url_for('.index', day=day, code=code, log_page=log_page+1, _anchor='scan-log') }}">Sau ›</a>{% endif %}
+        </nav>
+      {% else %}
+        <p class="muted">Chưa có ảnh đọc được mã trong ngày này.</p>
+      {% endif %}
+      <h2>Đối chiếu với QuickCode</h2>
+      <p class="muted">OCR đếm ảnh theo ngày gửi đang chọn. QuickCode hiển thị số đã dùng và hạn mức hiện tại của từng mục.</p>
+      <p><a href="{{ quickcode_url }}" target="_blank" rel="noopener">Mở QuickCode ↗</a></p>
+      {% if quickcode_error %}<p role="status">Chưa đọc được dữ liệu QuickCode. Số liệu OCR vẫn hiển thị bên dưới.</p>{% endif %}
+      {% if comparison %}
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th>Mã OCR</th><th>Ảnh có mã trong ngày</th><th>QuickCode · Đã dùng / Hạn mức</th></tr></thead>
+            <tbody>
+            {% for item, matches in comparison %}
+              <tr>
+                <td><a href="{{ url_for('.index', day=day, code=item.code, _anchor='history-title') }}">{{ item.code }}</a></td>
+                <td><strong>{{ item.total }}</strong></td>
+                <td>
+                  {% if matches %}
+                    <ul class="matches">{% for ref in matches %}<li>{{ ref.name }} · <strong>{{ ref.used }} / {{ ref.limit }}</strong></li>{% endfor %}</ul>
+                  {% else %}
+                    <span class="muted">{{ 'Chưa có dữ liệu' if quickcode_error else 'Không tìm thấy mã khớp' }}</span>
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% else %}
+        <p class="muted">Chưa có ảnh có mã trong ngày này.</p>
+      {% endif %}
+    </section>
+    <section aria-labelledby="history-title">
+      <h2 id="history-title">Nhật ký ảnh đã lưu</h2>
+      <form method="get" action="{{ url_for('.index', _anchor='history-title') }}" class="actions">
+        <input name="day" type="hidden" value="{{ day }}">
+        <label>Lọc theo mã <input name="code" value="{{ code }}" maxlength="30" placeholder="Tất cả mã"></label>
+        <button>Lọc</button>
+        {% if code %}<a href="{{ url_for('.index', day=day, _anchor='history-title') }}">Bỏ lọc</a>{% endif %}
+      </form>
+      {% if photos %}
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th>Mã</th><th>Người gửi</th><th>Cuộc trò chuyện</th><th>Giờ gửi gốc</th><th>Bằng chứng</th></tr></thead>
+            <tbody>
+              {% for photo in photos %}
+                <tr>
+                  <td>{{ photo.code or 'Chưa tìm thấy mã' }}</td>
+                  <td>{{ photo.sender }}</td>
+                  <td>{{ photo.conversation }}</td>
+                  <td>{{ photo.sent_at[11:16] }}</td>
+                  <td>
+                    <a href="{{ url_for('.evidence', photo_id=photo.id) }}" target="_blank" rel="noopener">Mở ảnh #{{ photo.id }}</a>
+                    {% if photo.zalo_photo_id %}
+                      <details class="muted subtle"><summary>ID Zalo</summary>
+                        Người gửi {{ photo.zalo_sender_id }}<br>Tin nhắn {{ photo.zalo_photo_id }}
+                      </details>
+                    {% endif %}
+                    <details>
+                      <summary>Sửa mã</summary>
+                      <form action="{{ url_for('.correct_code', photo_id=photo.id) }}" method="post">
+                        <label>Mã trên ảnh <input name="code" value="{{ photo.code or '' }}" minlength="4" maxlength="20" pattern="[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*" aria-describedby="code-help-{{ photo.id }}"></label>
+                        <p id="code-help-{{ photo.id }}" class="muted">Để trống nếu ảnh không có mã.</p>
+                        <button>Lưu mã</button>
+                      </form>
+                    </details>
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% else %}
+        <p class="muted">Chưa có ảnh phù hợp.</p>
+      {% endif %}
+      <nav class="actions" aria-label="Trang lịch sử">
+        {% if page > 1 %}<a href="{{ url_for('.index', day=day, code=code, page=page-1) }}">‹ Trang trước</a>{% endif %}
+        {% if more %}<a href="{{ url_for('.index', day=day, code=code, page=page+1) }}">Trang sau ›</a>{% endif %}
+      </nav>
+    </section>
+    {{ manual_upload() }}
+  </main>
+  <script>
+    const form = document.getElementById('intake-form');
+    const images = document.getElementById('images');
+    const scan = document.getElementById('scan');
+    const progress = document.getElementById('progress');
+    const results = document.getElementById('results');
+    const refresh = document.getElementById('refresh');
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      const files = Array.from(images.files);
+      const data = new FormData(form);
+      scan.disabled = true;
+      results.replaceChildren();
+      results.hidden = false;
+      let added = 0;
+      let failures = 0;
+      try {
+        for (const [index, file] of files.entries()) {
+          progress.textContent = 'Đang quét ' + (index + 1) + '/' + files.length + ' ảnh…';
+          const item = document.createElement('li');
+          try {
+            data.set('image', file);
+            const response = await fetch('/api/nhan-anh', {method: 'POST', body: data});
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok) {
+              throw new Error(result.error || (response.status === 413 ? 'Ảnh vượt giới hạn tải lên.' : 'Lỗi khi gửi ảnh.'));
+            }
+            const label = result.code || 'Chưa tìm thấy mã';
+            item.textContent = file.name + ' — ' + label + (result.duplicate ? ' · Đã có trong lịch sử.' : '');
+            const link = document.createElement('a');
+            link.href = '/nhan-anh/bang-chung/' + result.id;
+            link.target = '_blank';
+            link.rel = 'noopener';
+            link.textContent = 'Mở ảnh';
+            item.append(' · ', link);
+            if (result.code && !result.duplicate) added++;
+          } catch (error) {
+            failures++;
+            item.textContent = file.name + ' — ' + error.message;
+          }
+          results.append(item);
+        }
+        progress.textContent = 'Hoàn tất. Có ' + added + ' lượt mã mới, ' + failures + ' ảnh lỗi.';
+        refresh.hidden = false;
+      } finally {
+        scan.disabled = false;
+        if (!failures) images.value = '';
+      }
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+# Dữ liệu QuickCode và ảnh tải về từ Zalo.
+/QuickCode.json
+/QuickCode.settings.json
+/QuickCode (1).json
+/*.jfif
+/*.jpg
+/*.jpeg
+/*.png
+/*.webp
+
+# Ảnh thử và văn bản OCR có thể chứa dữ liệu thực.
+/ocr_tool/anh_mau.png
+/ocr_tool/ket_qua_mau.txt
+
+.env
+.env.local

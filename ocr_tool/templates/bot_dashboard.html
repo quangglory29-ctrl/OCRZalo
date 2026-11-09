@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Zalo OCR · Bảng điều khiển</title>
+  <style>
+    :root{color-scheme:light;--ink:#14283b;--muted:#52677b;--line:#dbe4ec;--accent:#075e65;--bg:#eef4f7}
+    *{box-sizing:border-box} [hidden]{display:none!important}
+    body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,"Segoe UI",sans-serif}
+    button,input,select{font:inherit} button,select{cursor:pointer} button:disabled{cursor:default;opacity:.5}
+    :focus-visible{outline:3px solid #3e8cde;outline-offset:2px}
+    header{background:#102a40;color:white;border-bottom:4px solid #17a19a}
+    .wrap{width:min(1140px,calc(100% - 36px));margin:auto}
+    .top{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:72px}
+    .brand{display:flex;align-items:center;gap:12px;font-weight:720}.mark{padding:6px 8px;border:1px solid #79b7b9;border-radius:8px;color:#a5eeea;font:700 13px monospace}
+    header a{color:#dcfffb;text-decoration:none;font-weight:650} header a:hover{text-decoration:underline}
+    main{padding:28px 0 46px}.heading{display:flex;justify-content:space-between;gap:18px;align-items:flex-start;margin-bottom:20px}
+    h1,h2,p{margin:0}h1{font-size:clamp(24px,4vw,34px);letter-spacing:-.035em;line-height:1.2}h2{font-size:18px;line-height:1.3}
+    .muted{color:var(--muted)}.heading p{margin-top:7px}.card{background:white;border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:16px}
+    .controls,.row,.section-head,.pager{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.section-head{justify-content:space-between;margin-bottom:12px}
+    button,.link-button,select,input{border:1px solid #a6b8c6;border-radius:8px;background:#fff;color:var(--ink);padding:8px 12px}
+    button:hover:enabled{border-color:var(--accent);background:#f0f9f9}.primary{background:var(--accent);border-color:var(--accent);color:white;font-weight:700}.primary:hover:enabled{background:#084f55}
+    .badge{display:inline-flex;align-items:center;gap:7px;border-radius:20px;padding:4px 10px;font-size:13px;font-weight:660;white-space:nowrap;background:#e9eef4;color:#364d61}
+    .state:before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor}.good{background:#ddf5ec;color:#126548}.busy{background:#dfeefd;color:#195786}.warn{background:#fff1d4;color:#795400}.error{background:#fbe6e7;color:#97353a}
+    .status-line{display:flex;align-items:center;gap:10px;margin-top:12px;flex-wrap:wrap}details{margin-top:12px}summary{cursor:pointer;color:var(--accent);font-weight:650}
+    .token-field{display:block;width:min(100%,410px);margin:8px 0 3px}.notice{margin-top:8px;color:#97353a;min-height:1em}.current{margin-top:10px;font-weight:650;overflow-wrap:anywhere}
+    .metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-bottom:16px}.metrics .card{margin:0}.metric{display:block;font-size:30px;font-weight:760;letter-spacing:-.035em;font-variant-numeric:tabular-nums}
+    .metrics .card:first-child{border-top:3px solid #168d85}.metrics .card:not(:first-child){border-top:3px solid #a2b9d0}
+    .daily{list-style:none;display:flex;overflow:auto;gap:8px;margin:0;padding:2px 0 7px}.daily li{display:grid;gap:2px;min-width:82px;padding:7px 11px;border-radius:8px;background:#eff5f8;text-align:center;color:var(--muted);font-size:13px}.daily strong{font-size:17px;color:var(--ink)}
+    .table-scroll{overflow:auto}table{border-collapse:collapse;width:100%;min-width:820px}th,td{text-align:left;padding:11px 8px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--muted);font-size:13px;background:#f5f8fa}
+    code{font:600 13px ui-monospace,Consolas,monospace;overflow-wrap:anywhere}.small{font-size:13px}.pager{justify-content:flex-end;margin-top:12px}.empty{text-align:center;color:var(--muted);padding:24px}
+    @media(max-width:680px){.wrap{width:calc(100% - 24px)}main{padding-top:18px}.top{min-height:60px}.heading{display:block}.heading button{margin-top:12px}.metrics{gap:7px}.metrics .card{padding:10px}.metric{font-size:24px}.card{padding:14px}.metrics .muted{font-size:12px}}
+  </style>
+</head>
+<body>
+  <header><div class="wrap top"><div class="brand"><span class="mark" aria-hidden="true">OCR</span>Zalo Bot</div><nav class="row"><a href="/nhan-anh">Nhận ảnh từ Zalo Web</a><a href="/">QuickCode ↗</a></nav></div></header>
+  <main class="wrap">
+    <div class="heading">
+      <div><h1>Bảng điều khiển quét mã</h1><p class="muted">Theo dõi ảnh đến, mã giới thiệu và kết quả đối chiếu QuickCode.</p></div>
+      <button id="reset" disabled>Đặt lại bộ đếm hôm nay</button>
+    </div>
+    <section class="card" aria-labelledby="bot-title">
+      <div class="section-head"><h2 id="bot-title">Điều khiển bot</h2><div class="controls"><button id="start" class="primary" disabled>Khởi động bot</button><button id="stop" disabled>Dừng bot</button></div></div>
+      <div class="status-line"><span id="state" class="badge state">Đang kết nối bảng điều khiển</span><span id="connection" class="muted small"></span></div>
+      <p id="current" class="current" role="status">Đang tải trạng thái…</p>
+      <details id="tokenSettings"><summary>Token Zalo Bot</summary><label><span class="small muted">Token dùng khi khởi động</span><input class="token-field" id="token" type="password" autocomplete="off" placeholder="Nhập token nếu chưa cấu hình"></label><p id="tokenHint" class="small muted"></p></details>
+      <p id="notice" class="notice small" role="alert" hidden></p>
+    </section>
+    <section class="metrics" aria-label="Thống kê quét mã">
+      <div class="card"><span class="muted">Mã hôm nay</span><strong class="metric" id="todayCount">–</strong><span id="resetAt" class="muted small"></span></div>
+      <div class="card"><span class="muted">Mã trong khoảng xem</span><strong class="metric" id="periodCount">–</strong></div>
+      <div class="card"><span class="muted">Ảnh đang chờ xử lý</span><strong class="metric" id="pendingCount">–</strong></div>
+    </section>
+    <section class="card" aria-labelledby="history-title">
+      <div class="section-head"><div><h2 id="history-title">Lịch sử quét</h2><span id="checked" class="muted small"></span></div>
+        <label class="row" for="period"><span class="small muted">Khoảng thời gian</span><select id="period"><option value="today">Hôm nay</option><option value="yesterday">Hôm qua</option><option value="week">7 ngày gần đây</option><option value="month">Tháng này</option><option value="last_month">Tháng trước</option><option value="all">Tất cả</option></select></label></div>
+      <ul class="daily" id="daily" aria-label="Số mã theo ngày"></ul>
+      <div class="table-scroll"><table><thead><tr><th>Thời điểm</th><th>Lượt / ảnh</th><th title="ID cuộc trò chuyện Zalo">Chat</th><th title="Số mã OCR đọc được của chat trong khoảng đang xem">Số mã đã quét</th><th>Trạng thái</th><th>Mã giới thiệu</th><th>QuickCode</th></tr></thead><tbody id="history"></tbody></table></div>
+      <div class="pager"><button id="prev" disabled>Trước</button><span id="page" class="muted small">1 / 1</span><button id="next" disabled>Sau</button></div>
+    </section>
+  </main>
+  <script>
+    const el = id => document.getElementById(id);
+    const clock = new Intl.DateTimeFormat('vi-VN', {dateStyle:'short',timeStyle:'medium',timeZone:'Asia/Ho_Chi_Minh'});
+    const states = {stopped:['Đã dừng',''],starting:['Đang khởi động','busy'],running:['Đang chạy','good'],stopping:['Đang dừng','warn'],error:['Có lỗi','error']};
+    const scanStates = {pending:['Đang chờ','busy'],found:['Có mã','good'],not_found:['Không phát hiện mã',''],error:['Lỗi xử lý','error']};
+    let page = 1, generation = 0, actionPending = false, statusUnavailable = false, data = null;
+    const timeText = timestamp => clock.format(new Date(timestamp * 1000));
+
+    function notice(message) { el('notice').textContent = message || ''; el('notice').hidden = !message; }
+    function badge(text, tone) { const tag=document.createElement('span'); tag.className='badge '+tone; tag.textContent=text; return tag; }
+    function cell(row, value, type) {
+      const td=document.createElement('td');
+      if(type==='code' && value!=='—'){const code=document.createElement('code');code.textContent=value;td.append(code);}
+      else if(value instanceof Node)td.append(value);
+      else td.textContent=value;
+      row.append(td);
+      return td;
+    }
+    function controls() {
+      el('start').disabled = actionPending || !data || ['starting','running','stopping'].includes(data.state);
+      el('stop').disabled = actionPending || !data || !['starting','running'].includes(data.state);
+      el('reset').disabled = actionPending || !data;
+    }
+    function render(value) {
+      const firstLoad = !data && !statusUnavailable;
+      data=value; page=value.page; controls();
+      const [label,tone]=states[value.state] || states.stopped;
+      el('state').textContent=label; el('state').className='badge state '+tone;
+      el('connection').textContent={connecting:'Đang đợi phản hồi Zalo',connected:'Đã kết nối Zalo',retrying:'Kết nối gián đoạn · đang thử lại'}[value.connection] || '';
+      const photo=value.current_photo;
+      const current=photo ? (photo.phase==='ocr'?'Đang kiểm tra mã':'Đang tải ảnh')+' · Lượt '+photo.batch_code+' · Ảnh '+photo.message_id
+        : value.state==='running' ? (value.pending_count?'Đang gom lượt hoặc chờ OCR.':'Đang chờ ảnh mới.')
+        : value.state==='stopping'?'Đang hoàn tất công việc trước khi dừng.':'Khởi động bot để tiếp tục nhận ảnh.';
+      if(el('current').textContent!==current)el('current').textContent=current;
+      el('tokenHint').textContent=value.token_configured?'Đã có token. Để trống để dùng token đang cấu hình.':'Chưa có token. Nhập token rồi khởi động.';
+      if(firstLoad && !value.token_configured && value.state==='stopped')el('tokenSettings').open=true;
+      if(statusUnavailable){notice('');statusUnavailable=false;}
+      if(value.error)notice(value.error);
+      el('todayCount').textContent=value.today_count; el('periodCount').textContent=value.period_count; el('pendingCount').textContent=value.pending_count;
+      el('resetAt').textContent=value.reset_at?'Đã đặt lại lúc '+timeText(value.reset_at):'';
+      el('checked').textContent=value.checked_count+' ảnh đã xử lý trong khoảng xem';
+      const days=value.daily.map(day=>{const li=document.createElement('li');const count=document.createElement('strong');count.textContent=day.count;li.append(day.day.split('-').reverse().join('/'),count);return li;});
+      el('daily').replaceChildren(...days);
+      const rows=value.history.map(item=>{
+        const tr=document.createElement('tr');
+        cell(tr,timeText(item.timestamp));
+        const identity=cell(tr,item.batch_code || '—','code');
+        if(item.message_id){const id=document.createElement('div');id.className='small muted';id.textContent=item.message_id+(item.photo_index>1?' / '+item.photo_index:'');identity.append(id);}
+        cell(tr,item.chat_id || '—','code');
+        cell(tr,item.chat_count ?? '—','code');
+        cell(tr,badge(...(scanStates[item.status] || [item.status,''])));
+        const referral=cell(tr,item.referral_code || '—','code');
+        if(item.referral_code && !item.counted){const hint=document.createElement('div');hint.className='muted small';hint.textContent='Trước lần reset';referral.append(hint);}
+        cell(tr,Array.isArray(item.quickcode_matches)?(item.quickcode_matches.length?'+'+item.quickcode_matches.length+' dòng':'Không khớp'):item.quickcode_pending?'Chờ đồng bộ':'—');
+        return tr;
+      });
+      if(!rows.length){const tr=document.createElement('tr');const td=cell(tr,'Chưa có ảnh trong khoảng thời gian này.');td.colSpan=7;td.className='empty';rows.push(tr);}
+      el('history').replaceChildren(...rows);
+      el('page').textContent=value.page+' / '+value.pages;
+      el('prev').disabled=value.page<=1; el('next').disabled=value.page>=value.pages;
+    }
+    async function refresh() {
+      const requestId=++generation;
+      try {
+        const response=await fetch('/api/bot/status?period='+el('period').value+'&page='+page,{cache:'no-store'});
+        const value=await response.json();
+        if(requestId!==generation)return;
+        if(!response.ok)throw new Error(value.error);
+        render(value);
+      } catch(error) {
+        if(requestId===generation){statusUnavailable=true;data=null;controls();notice(error.message || 'Không kết nối được bảng điều khiển.');}
+      }
+    }
+    async function action(name) {
+      if(actionPending)return;
+      if(name==='reset' && !confirm('Đặt bộ đếm hôm nay về 0? Lịch sử và số lượt trong QuickCode vẫn được giữ.'))return;
+      actionPending=true; controls(); notice('');
+      try {
+        const response=await fetch('/api/bot/'+name,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(name==='start'?{token:el('token').value}:{})});
+        const value=await response.json();
+        if(!response.ok)throw new Error(value.error);
+        if(name==='start'){el('token').value='';el('tokenSettings').open=false;}
+      }catch(error){notice(error.message || 'Không thực hiện được thao tác.');}
+      finally{actionPending=false;await refresh();}
+    }
+    for(const name of ['start','stop','reset'])el(name).addEventListener('click',()=>action(name));
+    el('period').addEventListener('change',()=>{page=1;refresh();});
+    el('prev').addEventListener('click',()=>{page--;refresh();}); el('next').addEventListener('click',()=>{page++;refresh();});
+    refresh(); setInterval(refresh,1800);
+  </script>
+</body>
+</html>
