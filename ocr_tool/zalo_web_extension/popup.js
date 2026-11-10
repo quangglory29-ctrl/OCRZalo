@@ -1,4 +1,6 @@
 const ocrPage = 'http://127.0.0.1:5000/nhan-anh';
+const ocrTimeoutMinutes = 30;
+const plannedMinutesPerPhoto = 2;
 const form = document.getElementById('preview');
 const scan = document.getElementById('scan');
 const check = document.getElementById('check');
@@ -213,7 +215,7 @@ async function readChat(older, newer, expectedChatId = '', batch = null) {
         }
       }
       const newest = document.querySelector('#chatViewContainer .btn-jump-new-msg');
-      const deadline = performance.now() + 7000;
+      const deadline = performance.now() + 25000;
       if (newest?.getClientRects().length) newest.click();
       if (scroll) scroll.scrollTop = scroll.scrollHeight;
       await wait(450);
@@ -276,7 +278,7 @@ async function readChat(older, newer, expectedChatId = '', batch = null) {
         return {photos: [], baseline: true, markerTimedOut, tailId};
       }
       if (!batch && (!older || !newer)) {
-        throw new Error(markerTimedOut ? 'Timeout sau 7 giây. Chưa thấy đủ hai mốc #OCR- do bạn gửi.'
+        throw new Error(markerTimedOut ? 'Timeout sau 25 giây. Chưa thấy đủ hai mốc #OCR- do bạn gửi.'
           : 'Chưa thấy đủ hai mốc #OCR- do bạn gửi trong vùng đã tải.');
       }
     }
@@ -440,7 +442,7 @@ async function readZaloBlob(url) {
     }
     let response;
     try {
-      response = await fetch(address.href, {signal: AbortSignal.timeout(20000)});
+      response = await fetch(address.href, {signal: AbortSignal.timeout(60000)});
     } catch {
       throw new Error('Ảnh tạm đã hết hiệu lực. Mở ảnh trong Zalo rồi bấm Xem trước lại.');
     }
@@ -477,7 +479,7 @@ async function readPhotoData(photo, signal) {
     const source = url.hostname ? url.protocol + '//' + url.hostname : url.protocol;
     throw new Error('Địa chỉ ảnh không được hỗ trợ (' + source + ').');
   }
-  const timeout = AbortSignal.timeout(20000);
+  const timeout = AbortSignal.timeout(60000);
   const image = await fetch(url.href, {credentials: 'omit', redirect: 'error',
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout});
   if (!image.ok) throw new Error('Máy chủ ảnh trả về HTTP ' + image.status + '.');
@@ -524,19 +526,22 @@ async function readZaloViewerPhoto(id, runId) {
     if (cancelled() || !stillInChat()) return {error: 'Chat đã đổi hoặc lượt quét đã dừng.'};
     const rect = target.getBoundingClientRect();
     const hit = () => document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-    if (!chat.contains(hit())) return {viewerBlocked: true};
+    const hitTarget = hit();
+    if (!hitTarget) return {error: 'Không xác định được vị trí ảnh trong cửa sổ Zalo.'};
+    if (!chat.contains(hitTarget)) return {viewerBlocked: true};
     (thumbnail || target).click();
-    for (let attempt = 0; attempt < 20; attempt++) {
+    for (let attempt = 0; attempt < 80; attempt++) {
       await wait(250);
       if (cancelled() || !stillInChat()) return {error: 'Chat đã đổi hoặc lượt quét đã dừng.'};
-      viewerOpened ||= !chat.contains(hit());
+      const pointTarget = hit();
+      viewerOpened ||= Boolean(pointTarget && !chat.contains(pointTarget));
       const candidates = visibleImages().filter(img => !originalImages.has(img));
       if (candidates.length !== 1) continue;
       viewerImage = candidates[0];
       const url = viewerImage.currentSrc || viewerImage.src;
       if (Math.max(viewerImage.naturalWidth, viewerImage.naturalHeight) <= 320 || !url) continue;
       if (!url.startsWith('blob:https://chat.zalo.me/')) return {url};
-      const response = await fetch(url, {signal: AbortSignal.timeout(10000)});
+      const response = await fetch(url, {signal: AbortSignal.timeout(30000)});
       if (!response.ok) throw new Error('Không tải được bản ảnh rõ trong Zalo.');
       const blob = await response.blob();
       if (!blob.size || blob.size > 12 * 1024 * 1024) throw new Error('Ảnh trống hoặc vượt 12 MB.');
@@ -563,35 +568,41 @@ async function readZaloViewerPhoto(id, runId) {
         new KeyboardEvent('keydown', {key: 'Escape', code: 'Escape', bubbles: true}));
       await wait(250);
       const rect = target.getBoundingClientRect();
-      viewerBlocked = !chat.contains(document.elementFromPoint(
-        rect.left + rect.width / 2, rect.top + rect.height / 2));
+      const pointTarget = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      viewerBlocked = Boolean(pointTarget && !chat.contains(pointTarget));
     }
   }
   return viewerBlocked ? {viewerBlocked: true} : result;
 }
 
-async function submitPhoto(photo, sender, dataUrl) {
+async function submitPhoto(photo, sender, dataUrl, signal) {
+  const blob = await (await fetch(dataUrl)).blob();
+  const form = new FormData();
+  form.set('sender', sender);
+  form.set('conversation', photo.conversation);
+  form.set('sent_at', photo.sent);
+  form.set('zalo_photo_id', photo.id);
+  if (photo.scanBatch) form.set('scan_batch', photo.scanBatch);
+  if (photo.closingMarker) form.set('closing_marker', photo.closingMarker);
+  if (photo.reverseLookup) {
+    form.set('reverse_lookup', 'true');
+    form.set('reverse_matching', photo.reverseLookup);
+  }
+  form.set('image', blob, 'zalo.jpg');
+  const timeout = AbortSignal.timeout(ocrTimeoutMinutes * 60000);
   try {
-    if (location.origin !== 'http://127.0.0.1:5000') throw new Error('Sai địa chỉ OCR.');
-    const blob = await (await fetch(dataUrl)).blob();
-    const form = new FormData();
-    form.set('sender', sender);
-    form.set('conversation', photo.conversation);
-    form.set('sent_at', photo.sent);
-    form.set('zalo_photo_id', photo.id);
-    if (photo.scanBatch) form.set('scan_batch', photo.scanBatch);
-    if (photo.closingMarker) form.set('closing_marker', photo.closingMarker);
-    if (photo.reverseLookup) {
-      form.set('reverse_lookup', 'true');
-      form.set('reverse_matching', photo.reverseLookup);
-    }
-    form.set('image', blob, 'zalo.jpg');
-    const response = await fetch('/api/nhan-anh', {method: 'POST', body: form});
+    const response = await fetch(new URL('/api/nhan-anh', ocrPage), {
+      method: 'POST', headers: {'X-Zalo-OCR-Extension': '1'}, body: form, redirect: 'error',
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+    });
     const result = await response.json();
     if (!response.ok && !result.thumbnail) throw new Error(result.error || 'Không quét được ảnh.');
     return result;
   } catch (error) {
-    return {error: error.message || 'Không thực hiện được thao tác.'};
+    if (timeout.aborted && !signal?.aborted) {
+      throw new Error('Máy chủ OCR chưa trả kết quả sau ' + ocrTimeoutMinutes + ' phút.');
+    }
+    throw error;
   }
 }
 
@@ -748,54 +759,20 @@ form.addEventListener('submit', event => {
 findMarkers.addEventListener('click', () => { void previewCurrentChat(true); });
 
 async function checkOcrPage(requireBatch = false, reverseLookup = false) {
-  let response;
+  let capabilities;
   try {
-    const address = requireBatch ? new URL('/api/nhan-anh/capabilities', ocrPage) : ocrPage;
-    response = await fetch(address, {signal: AbortSignal.timeout(3000), cache: 'no-store'});
+    const response = await fetch(new URL('/api/nhan-anh/capabilities', ocrPage), {
+      signal: AbortSignal.timeout(15000), cache: 'no-store', redirect: 'error'
+    });
+    capabilities = response.ok ? await response.json().catch(() => null) : null;
   } catch {
     throw new Error('Không kết nối được máy chủ OCR ở cổng 5000. Mở chay_bot.cmd rồi quét lại.');
   }
-  if (requireBatch) {
-    const capabilities = response.ok ? await response.json().catch(() => null) : null;
-    if (capabilities?.scan_batch !== true || capabilities.thumbnail_guard !== true ||
-        (reverseLookup && capabilities.reverse_lookup !== true) ||
-        (reverseLookup === 'soft' && capabilities.reverse_soft_matching !== true)) {
-      throw new Error('Máy chủ OCR đang chạy bản cũ. Hãy dừng cửa sổ OCR cũ rồi mở lại chay_bot.cmd.');
-    }
-  } else if (!response.ok) throw new Error('Trang OCR cục bộ chưa sẵn sàng.');
-}
-
-async function openOcrTab() {
-  await checkOcrPage();
-  const tab = await chrome.tabs.create({url: ocrPage, active: false});
-  for (let attempt = 0; (await chrome.tabs.get(tab.id)).status !== 'complete'; attempt++) {
-    if (attempt >= 40) throw new Error('Trang OCR tải quá lâu.');
-    await new Promise(resolve => setTimeout(resolve, 250));
-  }
-  return tab.id;
-}
-
-async function submitPhotoWithRecovery(run, photo, sender, dataUrl, label, signal) {
-  const submit = async () => {
-    const [execution] = await chrome.scripting.executeScript({
-      target: {tabId: run.ocrTabId}, func: submitPhoto, args: [photo, sender, dataUrl]
-    });
-    if (!execution?.result) throw new Error('Không có kết quả OCR.');
-    return execution.result;
-  };
-  try {
-    return await submit();
-  } catch (error) {
-    if (signal?.aborted || !/frame.*(?:removed|not found)|no tab with id|tab.*closed|document.*unloaded|Không có kết quả OCR/i.test(error.message)) {
-      throw error;
-    }
-    log(label + ' · Tab OCR đã thay đổi. Đang mở lại và thử ảnh này.');
-    run.ocrTabId = await openOcrTab();
-    if (signal?.aborted) {
-      await chrome.tabs.remove(run.ocrTabId).catch(() => {});
-      return null;
-    }
-    return submit();
+  if (capabilities?.extension_upload !== true ||
+      (requireBatch && (capabilities.scan_batch !== true || capabilities.thumbnail_guard !== true)) ||
+      (reverseLookup && capabilities.reverse_lookup !== true) ||
+      (reverseLookup === 'soft' && capabilities.reverse_soft_matching !== true)) {
+    throw new Error('Máy chủ OCR đang chạy bản cũ. Hãy dừng cửa sổ OCR cũ rồi mở lại chay_bot.cmd.');
   }
 }
 
@@ -807,12 +784,13 @@ async function scanPhotos(run, batch, output, signal) {
     const photoDay = photo.sent.slice(0, 10);
     if (photoDay > day) day = photoDay;
     const label = 'Ảnh ' + (index + 1) + '/' + batch.photos.length + ' · ' + photo.sent.replace('T', ' ');
-    output.textContent = label + ' · Đang tải…';
+    const remaining = ' · Dự trù còn ' + (batch.photos.length - index) * plannedMinutesPerPhoto + ' phút';
+    output.textContent = label + ' · Đang tải…' + remaining;
     log(label + ' · Đang tải ảnh.');
     try {
       const dataUrl = await readPhotoData(photo, signal);
       if (signal?.aborted) break;
-      output.textContent = label + ' · Đang OCR và lưu bằng chứng…';
+      output.textContent = label + ' · Đang OCR và lưu bằng chứng…' + remaining;
       log(label + ' · Đã tải ảnh, đang OCR và lưu bằng chứng.');
       const upload = {
         id: photo.id, sent: photo.sent, conversation: batch.conversation, scanBatch: batch.scanBatch,
@@ -820,10 +798,10 @@ async function scanPhotos(run, batch, output, signal) {
         reverseLookup: batch.reverseLookup
       };
       const sender = batch.isGroup ? photo.senderName || 'Người gửi ' + photo.senderId : batch.sender;
-      let result = await submitPhotoWithRecovery(run, upload, sender, dataUrl, label, signal);
+      let result = await submitPhoto(upload, sender, dataUrl, signal);
       if (signal?.aborted) break;
       if (result.thumbnail) {
-        output.textContent = label + ' · Đang mở bản ảnh rõ trong Zalo…';
+        output.textContent = label + ' · Đang tải bản ảnh rõ trong Zalo…' + remaining;
         log(output.textContent);
         try {
           const full = await runInZalo(readZaloViewerPhoto, [photo.id, run.id]);
@@ -838,7 +816,7 @@ async function scanPhotos(run, batch, output, signal) {
           }
           const temporaryCopy = full.dataUrl || await readPhotoData(full, signal);
           if (signal?.aborted) break;
-          result = await submitPhotoWithRecovery(run, upload, sender, temporaryCopy, label, signal);
+          result = await submitPhoto(upload, sender, temporaryCopy, signal);
         } catch (error) {
           throw new Error(result.error + ' ' + error.message);
         }
@@ -897,11 +875,10 @@ scan.addEventListener('click', async () => {
   inputs.forEach(input => { input.disabled = true; });
   try {
     log('Bắt đầu quét ' + batch.photos.length + ' ảnh của ' + batch.sender + ' trong ' + batch.conversation + '.');
-    const run = {ocrTabId: await openOcrTab()};
-    const result = await scanPhotos(run, batch, status);
-    await chrome.tabs.update(run.ocrTabId, {url: ocrPage + '?day=' + result.day});
+    await checkOcrPage();
+    const result = await scanPhotos({}, batch, status);
     setResultDay(result.day);
-    status.textContent = photoSummary(result) + ' Mở tab OCR để xem bằng chứng.'
+    status.textContent = photoSummary(result) + ' Bấm Số liệu OCR và QuickCode để xem bằng chứng.'
       + (result.firstError ? ' Lỗi đầu tiên — ' + result.firstError : '');
     log(status.textContent);
   } catch (error) {

@@ -174,7 +174,8 @@ def sync_web_photo(photo_id):
 
 @intake.get("/api/nhan-anh/capabilities")
 def intake_capabilities():
-    return jsonify(scan_batch=True, thumbnail_guard=True, reverse_lookup=True, reverse_soft_matching=True)
+    return jsonify(scan_batch=True, thumbnail_guard=True, reverse_lookup=True, reverse_soft_matching=True,
+                   extension_upload=current_app.config.get("INTAKE_EXTENSION_UPLOAD", False))
 
 
 def save_photo_marker(db, photo_id, marker):
@@ -187,7 +188,14 @@ def save_photo_marker(db, photo_id, marker):
 
 @intake.post("/api/nhan-anh")
 def scan():
-    if request.headers.get("Origin") != current_app.config["INTAKE_ORIGIN"]:
+    origin = request.headers.get("Origin", "")
+    extension_upload = (
+        current_app.config.get("INTAKE_EXTENSION_UPLOAD", False)
+        and request.host == "127.0.0.1:5000"
+        and re.fullmatch(r"chrome-extension://[a-p]{32}", origin)
+        and request.headers.get("X-Zalo-OCR-Extension") == "1"
+    )
+    if origin != current_app.config["INTAKE_ORIGIN"] and not extension_upload:
         return jsonify(error="Hãy gửi ảnh từ trang nhận ảnh cục bộ."), 403
     sender = request.form.get("sender", "").strip()
     conversation = request.form.get("conversation", "").strip()
@@ -199,6 +207,8 @@ def scan():
     except ValueError:
         return jsonify(error="Hãy nhập ngày giờ gửi gốc trên Zalo."), 400
     source_id = request.form.get("zalo_photo_id", "")
+    if extension_upload and not source_id:
+        return jsonify(error="Thiếu ID ảnh Zalo."), 400
     scan_batch = request.form.get("scan_batch", "")
     closing_marker = request.form.get("closing_marker", "")
     reverse = request.form.get("reverse_lookup") == "true"

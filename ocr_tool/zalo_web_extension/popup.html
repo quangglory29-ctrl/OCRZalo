@@ -29,7 +29,7 @@
 </head>
 <body>
   <h1>Quét ảnh giữa hai mốc</h1>
-  <p>Phiên bản 0.7.17</p>
+  <p>Phiên bản 0.7.18</p>
   <nav class="navigation" aria-label="Kết quả quét">
     <a id="results-link" href="http://127.0.0.1:5000/nhan-anh" target="_blank" rel="noopener">Số liệu OCR và QuickCode ↗</a>
     <a href="#chat-errors">Chat bị lỗi</a>
@@ -53,13 +53,22 @@
         <option value="soft">Mềm · Cho phép sai ký tự</option>
       </select>
     </label>
-    <p>Tiện ích tìm mốc cũ tối đa 7 giây. Khi tìm được mốc và có ảnh đến trong phạm vi quét, tiện ích gửi mốc mới. Nếu chưa thấy mốc cũ, tiện ích ghi lỗi trong bảng và bỏ qua chat.</p>
+    <p>Tiện ích tìm mốc cũ tối đa 25 giây. Khi tìm được mốc và có ảnh đến trong phạm vi quét, tiện ích gửi mốc mới. Nếu chưa thấy mốc cũ, tiện ích ghi lỗi trong bảng và bỏ qua chat.</p>
     <div class="toolbar">
       <button type="button" id="new-marker">Tạo và sao chép mốc</button>
       <button id="run-batch">Kiểm tra ảnh và quét</button>
       <button id="run-reverse" title="Đối chiếu chữ trên ảnh với mã trong QuickCode">Đọc ngược</button>
       <button type="button" id="stop-batch" style="color:#a12727;font-weight:650" disabled>Dừng khẩn cấp</button>
     </div>
+    <label>Chế độ chạy liên tục
+      <select id="repeat-mode">
+        <option value="normal">Quét thường</option>
+        <option value="reverse">Đọc ngược</option>
+      </select>
+    </label>
+    <label>Số phút chờ sau mỗi lượt <input id="repeat-minutes" type="number" min="1" max="1440" value="5"></label>
+    <button id="run-repeat" disabled>Chạy liên tục</button>
+    <p>Chọn mục Ưu tiên hoặc Khác để chạy liên tục. Giữ cửa sổ Zalo và bảng tiện ích mở trong lúc chạy.</p>
     <label id="generated-field" hidden>Mốc vừa tạo <input id="generated-marker" readonly></label>
     <p id="batch-status" role="status"></p>
   </form>

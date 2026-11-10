@@ -95,7 +95,7 @@ def photo_text_image(source):
 def recognize_data(image, language, psm):
     return pytesseract.image_to_data(
         image, lang=language, config=f"--psm {psm}",
-        output_type=pytesseract.Output.DICT, timeout=20)
+        output_type=pytesseract.Output.DICT, timeout=90)
 
 
 def recognition_score(data):

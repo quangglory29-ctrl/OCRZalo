@@ -1,9 +1,10 @@
-async function readChatList(category, limit, skipGroups) {
+async function readChatList(category, limit, skipGroups, runId) {
   try {
     const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     const getList = () => document.getElementById('conversationList');
     const list = getList();
     if (!list) throw new Error('Hãy mở danh sách trò chuyện trên Zalo Web.');
+    if (runId && globalThis.zaloOcrCancelledRun === runId) throw new Error('Đã dừng khẩn cấp.');
     if (category === 'current') {
       const row = list.querySelector('.conv-item.selected');
       const id = row?.closest('[anim-data-id]')?.getAttribute('anim-data-id');
@@ -44,6 +45,7 @@ async function readChatList(category, limit, skipGroups) {
     const rowId = row => row.closest('[anim-data-id]').getAttribute('anim-data-id');
     let stagnant = 0;
     for (let page = 0; page < limit + 4; page++) {
+      if (runId && globalThis.zaloOcrCancelledRun === runId) throw new Error('Đã dừng khẩn cấp.');
       if (!activeList.isConnected || !categoryTab.classList.contains('selected')) {
         throw new Error('Danh sách chat đã đổi. Hãy thử lại.');
       }
@@ -100,6 +102,7 @@ async function openListedChat(target, runId) {
           if (node.scrollHeight <= node.clientHeight + 1 ||
               !/auto|scroll|overlay/.test(getComputedStyle(node).overflowY)) continue;
           for (let page = 0; page < 100 && !rowForTarget(); page++) {
+            if (runId && globalThis.zaloOcrCancelledRun === runId) return {error: 'Đã dừng khẩn cấp.'};
             const previousOffset = node.scrollTop;
             node.scrollTop = page === 0 ? 0 : previousOffset + Math.max(1, node.clientHeight * 0.75);
             await wait(200);
@@ -247,21 +250,37 @@ async function sendScanMarker(chatId, marker, tailId, reuseDraft = false, runId)
 }
 
 function makeScanMarker() {
-  return '#OCR-' + crypto.randomUUID().replaceAll('-', '').slice(0, 12).toUpperCase();
+  const date = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Ho_Chi_Minh', day: '2-digit', month: '2-digit', year: 'numeric'
+  }).format(new Date()).replaceAll('/', '');
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  let suffix = '';
+  while (suffix.length < 4) {
+    for (const byte of crypto.getRandomValues(new Uint8Array(4))) {
+      if (byte < 252) suffix += alphabet[byte % alphabet.length];
+      if (suffix.length === 4) break;
+    }
+  }
+  return '#OCR-' + date + suffix;
 }
 
 function setupBatchScanner() {
   let stopRequested = false;
+  let activeSession;
   let activeRun;
   const batchForm = document.getElementById('batch');
   const categoryInput = document.getElementById('category');
   const limitInput = document.getElementById('chat-limit');
   const skipGroupsInput = document.getElementById('skip-groups');
   const reverseMatchingInput = document.getElementById('reverse-matching');
+  const repeatModeInput = document.getElementById('repeat-mode');
+  const repeatMinutesInput = document.getElementById('repeat-minutes');
+  const runRepeat = document.getElementById('run-repeat');
   function updateBatchScope() {
     const currentOnly = categoryInput.value === 'current';
     document.getElementById('chat-limit-field').hidden = currentOnly;
     limitInput.disabled = currentOnly;
+    runRepeat.disabled = currentOnly;
   }
   categoryInput.addEventListener('change', updateBatchScope);
   batchForm.addEventListener('reset', () => queueMicrotask(updateBatchScope));
@@ -280,12 +299,16 @@ function setupBatchScanner() {
     }
   });
   stopBatch.addEventListener('click', () => {
-    if (!activeRun || stopRequested) return;
+    if (!activeSession || stopRequested) return;
     stopRequested = true;
-    activeRun.controller.abort();
+    activeSession.controller.abort();
     stopBatch.disabled = true;
+    if (!activeRun) {
+      batchStatus.textContent += '\nĐã dừng chạy liên tục.';
+      log('Đã dừng chạy liên tục.');
+      return;
+    }
     batchStatus.textContent = 'Đã yêu cầu dừng khẩn cấp.';
-    if (activeRun.ocrTabId) void chrome.tabs.remove(activeRun.ocrTabId).catch(() => {});
     if (sourceTabId) {
       void chrome.scripting.executeScript({
         target: {tabId: sourceTabId},
@@ -298,31 +321,72 @@ function setupBatchScanner() {
     event.preventDefault();
     await ready;
     if (busy) return;
+    const category = categoryInput.value;
+    const currentOnly = category === 'current';
+    const limit = currentOnly ? 1 : limitInput.valueAsNumber;
+    const skipGroups = skipGroupsInput.checked;
+    const repeat = event.submitter === runRepeat;
+    const reverse = event.submitter === runReverse || (repeat && repeatModeInput.value === 'reverse');
+    const reverseLookup = reverse ? reverseMatchingInput.value : '';
+    const minutes = repeatMinutesInput.valueAsNumber;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) return;
+    if (repeat && (currentOnly || !Number.isInteger(minutes) || minutes < 1 || minutes > 1440)) {
+      batchStatus.textContent = 'Chọn mục Ưu tiên hoặc Khác và nhập số phút từ 1 đến 1440.';
+      return;
+    }
     await navigator.locks.request('zalo-ocr-batch', {ifAvailable: true}, async lock => {
       if (!lock) {
         batchStatus.textContent = 'Một cửa sổ khác đang quét Zalo.';
         return;
       }
-      await scanListedChats(event.submitter === runReverse ? reverseMatchingInput.value : '');
+      if (busy) return;
+      busy = true;
+      stopRequested = false;
+      const session = {controller: new AbortController(), source: null};
+      activeSession = session;
+      const controls = [...form.querySelectorAll('input, select'), ...batchForm.querySelectorAll('input, select'),
+        check, findMarkers, runBatch, runReverse, runRepeat, clearDraft];
+      controls.forEach(control => { control.disabled = true; });
+      stopBatch.disabled = false;
+      if (repeat) stopBatch.textContent = 'Dừng chạy liên tục';
+      try {
+        do {
+          await scanListedChats({category, currentOnly, limit, skipGroups, reverseLookup}, session);
+          if (!repeat || stopRequested) break;
+          const waiting = 'Chờ ' + minutes + ' phút trước lượt quét tiếp theo.';
+          batchStatus.textContent += '\n' + waiting;
+          log(waiting);
+          await waitForNextScan(minutes * 60000, session.controller.signal);
+        } while (!stopRequested);
+      } finally {
+        busy = false;
+        activeSession = null;
+        controls.forEach(control => { control.disabled = false; });
+        updateBatchScope();
+        stopBatch.disabled = true;
+        stopBatch.textContent = 'Dừng khẩn cấp';
+        saveState();
+      }
     });
   });
 
-  async function scanListedChats(reverseLookup) {
-    if (busy) return;
-    const category = categoryInput.value;
-    const currentOnly = category === 'current';
-    const limit = currentOnly ? 1 : limitInput.valueAsNumber;
-    const skipGroups = skipGroupsInput.checked;
-    if (!Number.isInteger(limit) || limit < 1 || limit > 100) return;
-    busy = true;
-    stopRequested = false;
-    const run = {id: crypto.randomUUID(), controller: new AbortController(), ocrTabId: null};
+  function waitForNextScan(delay, signal) {
+    if (signal.aborted) return Promise.resolve();
+    return new Promise(resolve => {
+      const finish = () => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, delay);
+      signal.addEventListener('abort', finish, {once: true});
+    });
+  }
+
+  async function scanListedChats({category, currentOnly, limit, skipGroups, reverseLookup}, session) {
+    const run = {id: crypto.randomUUID(), controller: session.controller};
     activeRun = run;
     clearPreview();
-    const controls = [...form.querySelectorAll('input, select'), ...batchForm.querySelectorAll('input, select'),
-      check, findMarkers, runBatch, runReverse, clearDraft];
-    controls.forEach(control => { control.disabled = true; });
-    stopBatch.disabled = false;
     const totals = {added: 0, duplicates: 0, failures: 0, blank: 0};
     let completed = 0, empty = 0, skipped = 0, groups = 0, found = 0, day = '', firstSkip = '';
     let ocrReady = false;
@@ -334,9 +398,10 @@ function setupBatchScanner() {
       batchStatus.textContent = currentOnly ? 'Đang xác định chat đang mở…'
         : 'Đang lấy ' + limit + ' chat đầu ở mục ' + category + '…';
       log(batchStatus.textContent);
-      const source = await resolveZaloSource();
-      await chrome.tabs.update(source.id, {active: true});
-      const {chats, skippedGroups = 0} = await runInZalo(readChatList, [category, limit, skipGroups]);
+      session.source ??= await resolveZaloSource();
+      if (stopRequested) return;
+      await chrome.tabs.update(session.source.id, {active: true});
+      const {chats, skippedGroups = 0} = await runInZalo(readChatList, [category, limit, skipGroups, run.id]);
       found = chats.length;
       groups = skippedGroups;
       if (!found && !groups) throw new Error('Không tìm thấy chat nào trong mục ' + category + '.');
@@ -377,7 +442,7 @@ function setupBatchScanner() {
         const requireOldMarker = range => {
           if (!range.baseline) return;
           missingMarker = true;
-          throw new Error(range.markerTimedOut ? 'Timeout sau 7 giây. Chưa tìm thấy mốc #OCR cũ.'
+          throw new Error(range.markerTimedOut ? 'Timeout sau 25 giây. Chưa tìm thấy mốc #OCR cũ.'
             : 'Chưa tìm thấy mốc #OCR cũ trong lịch sử chat.');
         };
         try {
@@ -429,11 +494,6 @@ function setupBatchScanner() {
           if (range.future) throw new Error(range.future + ' ảnh có giờ gửi vượt quá giờ máy hơn 2 phút.');
           if (!range.photos.length) throw new Error('Không còn xác nhận được ảnh giữa hai mốc.');
           const sender = range.conversation || target.name;
-          run.ocrTabId ??= await openOcrTab();
-          if (stopRequested) {
-            await chrome.tabs.remove(run.ocrTabId).catch(() => {});
-            break;
-          }
           const result = await scanPhotos(run, {
             photos: range.photos.filter(photo => !job.scanned.has(photo.id)),
             sender, conversation: sender, isGroup, scanBatch: job.work, closingMarker: job.marker,
@@ -478,10 +538,7 @@ function setupBatchScanner() {
         }
       }
       totals.failures = jobs.reduce((total, job) => total + job.failures, 0);
-      if (run.ocrTabId && day && !stopRequested) {
-        setResultDay(day);
-        await chrome.tabs.update(run.ocrTabId, {url: ocrPage + '?day=' + day}).catch(() => {});
-      }
+      if (day && !stopRequested) setResultDay(day);
       batchStatus.textContent = (stopRequested ? 'Đã dừng khẩn cấp. ' : '')
         + completed + '/' + found + ' chat đã xử lý · '
         + empty + ' chat không có ảnh · ' + skipped + ' chat bỏ qua.'
@@ -493,11 +550,7 @@ function setupBatchScanner() {
       batchStatus.textContent = stopRequested ? 'Đã dừng khẩn cấp.' : 'Lượt quét dừng. ' + error.message;
       if (!stopRequested) batchStatus.className = 'scan-error';
     } finally {
-      busy = false;
       activeRun = null;
-      controls.forEach(control => { control.disabled = false; });
-      updateBatchScope();
-      stopBatch.disabled = true;
       log(batchStatus.textContent);
     }
   }

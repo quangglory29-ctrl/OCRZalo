@@ -255,7 +255,8 @@ def main():
         if ocr_running:
             try:
                 with urlopen(ocr_origin + "/api/nhan-anh/capabilities", timeout=2) as response:
-                    batch_supported = json.load(response).get("scan_batch") is True
+                    capabilities = json.load(response)
+                    batch_supported = capabilities.get("scan_batch") is True and capabilities.get("extension_upload") is True
             except (OSError, ValueError, AttributeError):
                 batch_supported = False
             if not batch_supported:

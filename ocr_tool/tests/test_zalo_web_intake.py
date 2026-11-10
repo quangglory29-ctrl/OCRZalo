@@ -35,11 +35,11 @@ class ZaloWebIntakeTests(unittest.TestCase):
         self.sent = datetime.now(intake.VN_TIME) - timedelta(days=3)
 
     def submit(self, sender_id="42", chat_id="g91", name="Triển", sent=None, source=True, scan_batch="",
-               reverse=False, reverse_matching="strict", closing_marker=""):
+               reverse=False, reverse_matching="strict", closing_marker="", headers=None):
         sent = sent or self.sent
         source_id = f"{int(sent.timestamp() * 1000)}.{sender_id}.{chat_id}"
         return self.client.post(
-            "/api/nhan-anh", base_url=self.origin, headers={"Origin": self.origin},
+            "/api/nhan-anh", base_url=self.origin, headers=headers or {"Origin": self.origin},
             data={"sender": name, "conversation": "App Thắng",
                   "sent_at": sent.strftime("%Y-%m-%dT%H:%M"),
                   "zalo_photo_id": source_id if source else "",
@@ -49,6 +49,17 @@ class ZaloWebIntakeTests(unittest.TestCase):
                   "reverse_matching": reverse_matching,
                   "image": (BytesIO(self.image), "zalo.png")},
         )
+
+    def test_extension_can_upload_zalo_photos_directly_to_local_ocr(self):
+        extension = {"Origin": "chrome-extension://" + "a" * 32, "X-Zalo-OCR-Extension": "1"}
+        capabilities = self.client.get("/api/nhan-anh/capabilities", base_url=self.origin)
+        self.assertTrue(capabilities.get_json()["extension_upload"])
+        self.assertEqual(self.submit(headers={"Origin": extension["Origin"]}).status_code, 403)
+        self.assertEqual(self.submit(headers={**extension, "Origin": "https://example.test"}).status_code, 403)
+        self.assertEqual(self.submit(source=False, headers=extension).status_code, 400)
+        response = self.submit(headers=extension)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["code"], "K380")
 
     def test_marker_batch_scans_an_already_recorded_image_and_counts_each_batch(self):
         image = BytesIO()

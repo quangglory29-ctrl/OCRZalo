@@ -7,7 +7,7 @@ from zalo_web_intake import intake
 
 app = Flask(__name__)
 app.config.update(MAX_CONTENT_LENGTH=16 * 1024 * 1024, TRUSTED_HOSTS=["127.0.0.1", "localhost"],
-                  INTAKE_ORIGIN="http://127.0.0.1:5000", INTAKE_HOME="/")
+                  INTAKE_ORIGIN="http://127.0.0.1:5000", INTAKE_HOME="/", INTAKE_EXTENSION_UPLOAD=True)
 app.register_blueprint(intake)
 
 

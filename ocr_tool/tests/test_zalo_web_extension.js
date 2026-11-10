@@ -73,7 +73,6 @@ async function testSourceBindingAndErrorLog() {
   let secondPhotoAttempts = 0;
   let uncertainMarker = false;
   let privateMarkerMissing = false;
-  let removeOcrFrame = false;
   let returnThumbnail = false;
   let viewerReads = 0;
   let openedOcrTabs = 0;
@@ -81,19 +80,34 @@ async function testSourceBindingAndErrorLog() {
   let currentGroup = false;
   let groupTimeout = false;
   let groupPostTimeout = false;
+  let ocrGate;
+  const repeatTimers = new Map();
+  let nextTimerId = 0;
   const groupUploads = [];
   const reverseUploads = [];
   const removedTabs = [];
+  const windowChanges = [];
+  let sourceWindow = {id: 3, state: 'normal', focused: false};
   let listRequest;
   let onStorageChange;
   const chrome = {
     storage: {session, local, onChanged: {addListener(fn) { onStorageChange = fn; }}},
-    windows: {async getCurrent() { return {id: 3}; }, async update() {}},
+    windows: {
+      async getCurrent() { return {id: 3}; },
+      async get(id) { assert.equal(id, 3); return {...sourceWindow}; },
+      async update(id, changes) {
+        assert.equal(id, 3);
+        windowChanges.push(changes);
+        sourceWindow = {...sourceWindow, ...changes};
+        return {...sourceWindow};
+      }
+    },
     tabs: {
       async query() { throw new Error('Must not read the active extension window as Zalo'); },
       async get(id) {
         sourceReads.push(id);
-        return {id, windowId: 3, url: 'https://chat.zalo.me/', status: 'complete'};
+        return {id, windowId: 3, url: id === 99 ? 'http://127.0.0.1:5000/nhan-anh' : 'https://chat.zalo.me/',
+          status: 'complete'};
       },
       async update(id) { return {id, windowId: 3}; },
       async create() { openedOcrTabs++; return {id: 99}; },
@@ -102,7 +116,7 @@ async function testSourceBindingAndErrorLog() {
     scripting: {
       async executeScript(options) {
         if (options.func.name === 'readChatList') {
-          listRequest = Array.from(options.args);
+          listRequest = Array.from(options.args).slice(0, 3);
           if (options.args[0] === 'current' && currentGroup) {
             return [{result: options.args[2] ? {chats: [], skippedGroups: 1}
               : {chats: [{id: 'g92', name: 'Nhóm kiểm thử'}]}}];
@@ -175,41 +189,47 @@ async function testSourceBindingAndErrorLog() {
           assert.equal(options.args[0], 'photo-91');
           return [{result: {dataUrl: 'data:image/png;base64,HD'}}];
         }
-        if (options.func.name === 'submitPhoto') {
-          if (options.args[0].reverseLookup) reverseUploads.push(options.args[0].reverseLookup);
-          if (options.args[0].id.startsWith('photo-group-')) {
-            groupUploads.push([options.args[0].id, options.args[1], options.args[0].conversation]);
-            return [{result: {id: 42, code: 'K380'}}];
-          }
-          if (options.args[0].id === 'photo-extra') {
-            secondPhotoAttempts++;
-            batchSteps.push('ocr:extra');
-            return [{result: secondPhotoAttempts === 1 ? {error: 'Tải ảnh chậm'} : {id: 2, code: 'K380'}}];
-          }
-          if (options.args[0].id === 'photo-91') {
-            assert.equal(options.args[0].closingMarker, sentMarkers.get('91'));
-            if (removeOcrFrame) {
-              removeOcrFrame = false;
-              throw new Error('Frame with ID 0 was removed.');
-            }
-            if (returnThumbnail) {
-              returnThumbnail = false;
-              return [{result: {thumbnail: true, error: '225 × 300 px'}}];
-            }
-            if (viewerReads && !stopDuringOcr) assert.equal(options.args[2], 'data:image/png;base64,HD');
-            batchSteps.push('ocr:91');
-            if (stopDuringOcr) {
-              element('stop-batch').listeners.click();
-              return [{result: {error: 'OCR tab closed'}}];
-            }
-            if (!failBatchPhoto) return [{result: {id: 1, code: 'K380'}}];
-          }
-          return [{result: {error: 'OCR đang lỗi thử nghiệm'}}];
-        }
         return [{result: {photos: [], isGroup: false, markerTimes: ['old', 'new']}}];
       }
     }
   };
+  async function uploadPhoto(form, signal) {
+    const photo = {id: form.get('zalo_photo_id'), reverseLookup: form.get('reverse_matching'),
+      closingMarker: form.get('closing_marker'), conversation: form.get('conversation')};
+    const sender = form.get('sender');
+    const image = form.get('image');
+    if (photo.reverseLookup) reverseUploads.push(photo.reverseLookup);
+    if (photo.id.startsWith('photo-group-')) {
+      groupUploads.push([photo.id, sender, photo.conversation]);
+      return {id: 42, code: 'K380'};
+    }
+    if (photo.id === 'photo-extra') {
+      secondPhotoAttempts++;
+      batchSteps.push('ocr:extra');
+      return secondPhotoAttempts === 1 ? {error: 'Tải ảnh chậm'} : {id: 2, code: 'K380'};
+    }
+    if (photo.id === 'photo-91') {
+      assert.equal(photo.closingMarker, sentMarkers.get('91'));
+      if (ocrGate) {
+        const gate = ocrGate;
+        ocrGate = null;
+        await gate;
+      }
+      if (returnThumbnail) {
+        returnThumbnail = false;
+        return {thumbnail: true, error: '225 × 300 px'};
+      }
+      if (viewerReads && !stopDuringOcr) assert.equal(await image.text(), 'data:image/png;base64,HD');
+      batchSteps.push('ocr:91');
+      if (stopDuringOcr) {
+        element('stop-batch').listeners.click();
+        assert.equal(signal.aborted, true);
+        return {error: 'Đã dừng OCR'};
+      }
+      if (!failBatchPhoto) return {id: 1, code: 'K380'};
+    }
+    return {error: 'OCR đang lỗi thử nghiệm'};
+  }
   class FileReader {
     readAsDataURL() {
       this.result = 'data:image/png;base64,AAAA';
@@ -223,19 +243,40 @@ async function testSourceBindingAndErrorLog() {
       ['sender', 'conversation', 'older', 'newer', 'group-sender'].map(element);
     element('reverse-matching').value = 'strict';
     element('batch').querySelectorAll = () =>
-      ['category', 'chat-limit', 'skip-groups', 'reverse-matching', 'generated-marker'].map(element);
+      ['category', 'chat-limit', 'skip-groups', 'reverse-matching', 'repeat-mode', 'repeat-minutes',
+        'generated-marker']
+        .map(element);
     element('batch').reset = () => { element('generated-marker').value = ''; };
     const panel = vm.createContext({
       chrome, document, URL, AbortSignal, AbortController, FileReader, crypto: require('node:crypto').webcrypto,
       navigator: {locks: {request: async (name, options, fn) => fn({name})}},
-      setTimeout: fn => fn(),
+      setTimeout(fn, delay) {
+        if (delay < 60000) return fn();
+        const id = ++nextTimerId;
+        repeatTimers.set(id, {fn, delay});
+        return id;
+      },
+      clearTimeout: id => repeatTimers.delete(id),
       Option: function (text, value) { Object.assign(this, {text, value}); },
-      fetch: async () => ({
-        ok: true, json: async () => ({
-          scan_batch: true, thumbnail_guard: true, reverse_lookup: true, reverse_soft_matching: true
-        }),
-        blob: async () => ({size: 4})
-      }),
+      FormData,
+      fetch: async (address, options) => {
+        const url = String(address);
+        if (url.startsWith('data:')) return {blob: async () => new Blob([url], {type: 'image/png'})};
+        if (url === 'http://127.0.0.1:5000/api/nhan-anh') {
+          assert.equal(options.method, 'POST');
+          assert.equal(options.headers['X-Zalo-OCR-Extension'], '1');
+          assert.ok(options.signal instanceof AbortSignal);
+          const result = await uploadPhoto(options.body, options.signal);
+          return {ok: !result.error, json: async () => result};
+        }
+        return {
+          ok: true, json: async () => ({
+            scan_batch: true, thumbnail_guard: true, reverse_lookup: true, reverse_soft_matching: true,
+            extension_upload: true
+          }),
+          blob: async () => ({size: 4})
+        };
+      },
       console
     });
     for (const script of ['batch.js', 'popup.js']) {
@@ -308,7 +349,11 @@ async function testSourceBindingAndErrorLog() {
   assert.deepEqual(openedChats, ['91', '93', '91']);
   assert.deepEqual(batchSteps, ['check:91', 'send:91', 'read:91', 'ocr:91', 'check:93', 'read:91', 'ocr:91', 'send:91']);
   assert.equal(sendAttempts[0][2], 'tail-91');
-  assert.match(sendAttempts[0][1], /^#OCR-[A-Z0-9]{12}$/);
+  const date = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Ho_Chi_Minh', day: '2-digit', month: '2-digit', year: 'numeric'
+  }).format(new Date()).replaceAll('/', '');
+  assert.equal(sendAttempts[0][1].slice(5, 13), date);
+  assert.match(sendAttempts[0][1].slice(13), /^[A-Z0-9]{4}$/);
   assert.equal(sendAttempts[1][1], '#OCRERROR{' + sendAttempts[0][1] + '}');
   assert.match(element('batch-status').textContent, /0\/2 chat đã xử lý · 1 chat không có ảnh · 1 chat bỏ qua/);
   assert.match(element('batch-status').textContent, /1 ảnh lỗi/);
@@ -320,14 +365,13 @@ async function testSourceBindingAndErrorLog() {
   assert.deepEqual(Array.from((await local.get('scannerBoundary:91'))['scannerBoundary:91'].invalid), [sendAttempts[0][1]]);
   assert.equal((await local.get('scannerBoundary:93'))['scannerBoundary:93'], undefined);
   failBatchPhoto = false;
-  removeOcrFrame = true;
   returnThumbnail = true;
   const tabsBeforeRecovery = openedOcrTabs;
   const stepsBeforeRecovery = batchSteps.length;
   element('chat-limit').valueAsNumber = 1;
   await element('batch').listeners.submit({preventDefault() {}});
   assert.deepEqual(batchSteps.slice(stepsBeforeRecovery, stepsBeforeRecovery + 4), ['check:91', 'send:91', 'read:91', 'ocr:91']);
-  assert.equal(openedOcrTabs - tabsBeforeRecovery, 2);
+  assert.equal(openedOcrTabs - tabsBeforeRecovery, 0, 'Thumbnail fallback stays in the existing Zalo tab');
   assert.equal(viewerReads, 1);
   viewerReads = 0;
   assert.notEqual(sendAttempts[2][1], sendAttempts[0][1]);
@@ -352,7 +396,7 @@ async function testSourceBindingAndErrorLog() {
   element('category').value = 'Khác';
   element('category').listeners.change();
   await element('batch').listeners.submit({preventDefault() {}});
-  assert.deepEqual(removedTabs, [99]);
+  assert.deepEqual(removedTabs, []);
   assert.equal(sendAttempts.length, sendCount + 1);
   assert.match(element('batch-status').textContent, /Đã dừng khẩn cấp/);
 
@@ -415,7 +459,7 @@ async function testSourceBindingAndErrorLog() {
   assert.equal(sendAttempts.length, beforeGroupTimeout);
   assert.equal(groupUploads.length, 0);
   assert.match(element('batch-status').textContent, /1 chat bỏ qua/);
-  assert.match(element('error-log').children[0].textContent, /Nhóm kiểm thử\nTimeout sau 7 giây.*\nChưa có mã #OCRERROR/);
+  assert.match(element('error-log').children[0].textContent, /Nhóm kiểm thử\nTimeout sau 25 giây.*\nChưa có mã #OCRERROR/);
 
   groupTimeout = false;
   await element('batch').listeners.submit({preventDefault() {}});
@@ -429,7 +473,46 @@ async function testSourceBindingAndErrorLog() {
   const postTimeoutSends = sendAttempts.slice(beforePostTimeout);
   assert.equal(postTimeoutSends.length, 1, 'Do not send a notice if the old marker cannot be found again');
   assert.match(postTimeoutSends[0][1], /^#OCR-/);
-  assert.match(element('batch-status').textContent, /Timeout sau 7 giây/);
+  assert.match(element('batch-status').textContent, /Timeout sau 25 giây/);
+
+  element('category').value = 'Khác';
+  element('category').listeners.change();
+  element('chat-limit').valueAsNumber = 5;
+  element('repeat-minutes').valueAsNumber = 5;
+  element('repeat-mode').value = 'reverse';
+  element('reverse-matching').value = 'soft';
+  const uploadsBeforeRepeat = reverseUploads.length;
+  const tabsBeforeRepeat = openedOcrTabs;
+  const chatsBeforeRepeat = openedChats.length;
+  let finishOcr;
+  ocrGate = new Promise(resolve => { finishOcr = resolve; });
+  const repeating = element('batch').listeners.submit({preventDefault() {}, submitter: element('run-repeat')});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(listRequest, ['Khác', 5, false]);
+  assert.equal(repeatTimers.size, 0, 'Do not start the interval while the current scan is still processing');
+  finishOcr();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(openedChats.slice(chatsBeforeRepeat), ['91', '93']);
+  const [firstTimer] = repeatTimers.values();
+  assert.equal(firstTimer.delay, 300000);
+  assert.equal(element('stop-batch').disabled, false);
+  assert.equal(windowChanges.length, 0);
+  sourceWindow.state = 'minimized';
+  firstTimer.fn();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(openedChats.slice(chatsBeforeRepeat), ['91', '93', '91', '93']);
+  assert.deepEqual(reverseUploads.slice(uploadsBeforeRepeat), ['soft', 'soft']);
+  assert.deepEqual(windowChanges, [], 'Repeated scans never restore the minimized Zalo window');
+  assert.equal(sourceWindow.state, 'minimized');
+  assert.equal(openedOcrTabs, tabsBeforeRepeat, 'Repeated scans never open OCR tabs');
+  assert.equal(openedOcrTabs, 0, 'Manual and batch scans also run without OCR tabs');
+  assert.equal(repeatTimers.size, 1);
+  element('stop-batch').listeners.click();
+  await repeating;
+  assert.equal(repeatTimers.size, 0);
+  assert.match(element('batch-status').textContent, /Đã dừng chạy liên tục/);
+  assert.equal(element('run-repeat').disabled, false);
+
   await element('clear-draft').listeners.click();
   assert.equal(element('error-log').children.length, 0);
   assert.equal(element('error-log-empty').hidden, false);
@@ -649,14 +732,41 @@ async function testAutomaticMarkersStayInsideChat() {
 
   rows.splice(0, rows.length, marker(0, 'Tin nhắn không có mốc'));
   scrollHistory = true;
-  Object.assign(chat, {scrollTop: 0, clientHeight: 400, scrollHeight: 9000});
+  Object.assign(chat, {scrollTop: 0, clientHeight: 400, scrollHeight: 90000});
   const start = elapsed;
   const timedOut = await context.readChat('', '', 'g92', {checkPhotos: true});
-  assert.equal(elapsed - start, 7000);
+  assert.equal(elapsed - start, 25000);
   assert.equal(timedOut.markerTimedOut, true);
   assert.equal(timedOut.baseline, true);
   assert.equal(timedOut.photos.length, 0);
-  assert.match((await context.readChat('', '', 'g92')).error, /Timeout sau 7 giây/);
+  assert.match((await context.readChat('', '', 'g92')).error, /Timeout sau 25 giây/);
+}
+
+async function testViewerDistinguishesMissingLayoutFromOverlay() {
+  const photoId = '1793780226398.42.g91';
+  const target = {
+    id: 'img-' + photoId + '-MESSAGE_LIST',
+    matches: () => true,
+    scrollIntoView() {},
+    getBoundingClientRect: () => ({left: 5, top: 5, width: 100, height: 100}),
+    click() { assert.fail('Do not click when the target cannot be reached'); }
+  };
+  const chat = {querySelectorAll: () => [target], contains: element => element === target};
+  let hit = null;
+  const document = {
+    images: [],
+    getElementById: () => chat,
+    querySelector: () => ({closest: () => ({getAttribute: () => 'g91'})}),
+    querySelectorAll: () => [],
+    elementFromPoint: () => hit
+  };
+  const script = fs.readFileSync(path.join(__dirname, '../zalo_web_extension/popup.js'), 'utf8');
+  const context = vm.createContext({document});
+  vm.runInContext(script.slice(script.indexOf('async function readZaloViewerPhoto('),
+    script.indexOf('async function submitPhoto(')), context);
+  assert.match((await context.readZaloViewerPhoto(photoId)).error, /Không xác định được vị trí ảnh/);
+  hit = {};
+  assert.equal((await context.readZaloViewerPhoto(photoId)).viewerBlocked, true);
 }
 
 async function testMarkerSendChecksChatAndDraft() {
@@ -771,6 +881,7 @@ async function testMarkerSendChecksChatAndDraft() {
   await testChatListSkipsGroupsBeforeCountingLimit();
   await testOpenListedChatWaitsForFreshMessagesInReusedContainer();
   await testAutomaticMarkersStayInsideChat();
+  await testViewerDistinguishesMissingLayoutFromOverlay();
   await testMarkerSendChecksChatAndDraft();
   console.log('Side panel, OCR, batch order, marker bounds, safe sending and retry passed.');
 })().catch(error => {
