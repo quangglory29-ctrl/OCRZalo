@@ -284,7 +284,7 @@ def main():
         except (OSError, ValueError, KeyError):
             print("Chưa tự khởi động được bot. Xem trạng thái trên bảng điều khiển.")
 
-        for address in (bot_address, QUICKCODE_ADDRESS + "/", ocr_address):
+        for address in (QUICKCODE_ADDRESS + "/", ocr_address):
             webbrowser.open_new_tab(address)
         print("OCR và QuickCode đang chạy. Nhấn Ctrl+C để đóng cửa sổ và dừng dịch vụ do nó khởi động.")
         if len(servers) < 2:

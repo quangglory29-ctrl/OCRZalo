@@ -184,7 +184,8 @@ input[type="text"]:focus{border-color:#999;background:#fff}
   </div>
   <div class="json-controls">
     <button class="btn-add-ref" id="btnJsonFile">📄 Mở file JSON</button>
-    <button class="btn-add-ref" id="btnImportJson" hidden>Nhập file JSON</button>
+    <button class="btn-add-ref" id="btnResumeJson" hidden>Mở lại file đã lưu</button>
+    <button class="btn-add-ref" id="btnImportJson" hidden>Đổi file JSON</button>
     <input id="importJsonFile" type="file" accept=".json,application/json" hidden>
     <button class="btn-add-ref" id="btnExportJson" disabled>Tải JSON</button>
     <span class="json-status" id="jsonStatus">Mở QuickCode.json để xem và lưu bản ghi</span>
@@ -243,11 +244,24 @@ document.addEventListener('click',e=>{
 });
 
 function randomOcrMarker(){
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric'
+  }).formatToParts(new Date());
+  let d = '', m = '', y = '';
+  for (const p of parts) {
+    if (p.type === 'day') d = p.value;
+    else if (p.type === 'month') m = p.value;
+    else if (p.type === 'year') y = p.value;
+  }
+  const dateStr = `${d}${m}${y}`;
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-  const values = crypto.getRandomValues(new Uint32Array(12));
-  let marker = '#OCR-';
-  for (const value of values) marker += alphabet[value % alphabet.length];
-  return marker;
+  const values = crypto.getRandomValues(new Uint32Array(4));
+  let rand = '';
+  for (const value of values) rand += alphabet[value % alphabet.length];
+  return `#OCR-${dateStr}${rand}`;
 }
 function showToast(msg){const t=document.getElementById('toast');t.textContent=msg;t.classList.add('show');clearTimeout(t._t);t._t=setTimeout(()=>t.classList.remove('show'),2000);}
 function copyText(text,btn){
@@ -275,6 +289,9 @@ document.getElementById('genBtn').addEventListener('click',()=>{
 // ── Referral Manager ──
 let refs=[],editingId=null,jsonFileHandle=null,fileSyncReady=false,fileWriteQueue=Promise.resolve();
 const sharedQuickCode=location.origin==='http://127.0.0.1:8765';
+const jsonFileButton=document.getElementById('btnJsonFile');
+const resumeJsonButton=document.getElementById('btnResumeJson');
+let rememberedJsonHandle=null;
 let localFileText=null,sharedRevision=null,sharedEditRevision=null,sharedEpoch=0,sharedSaves=0;
 function setJsonStatus(text){document.getElementById('jsonStatus').textContent=text;}
 function setJsonReady(ready){
@@ -381,9 +398,28 @@ function normalizeSearchText(text){
   return text.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
 }
 
+function storedJsonHandle(handle){
+  return new Promise((resolve,reject)=>{
+    const request=indexedDB.open('QuickCodeFiles',1);
+    request.onupgradeneeded=()=>request.result.createObjectStore('files');
+    request.onerror=()=>reject(request.error);
+    request.onsuccess=()=>{
+      const db=request.result;
+      try{
+        const transaction=db.transaction('files',handle?'readwrite':'readonly');
+        const files=transaction.objectStore('files');
+        const result=handle?files.put(handle,'current'):files.get('current');
+        transaction.oncomplete=()=>{db.close();resolve(result.result);};
+        transaction.onabort=()=>{db.close();reject(transaction.error);};
+      }catch(error){
+        db.close();
+        reject(error);
+      }
+    };
+  });
+}
+
 async function activateJsonFile(handle){
-  const permission=await handle.requestPermission({mode:'readwrite'});
-  if(permission!=='granted')throw new Error('Chưa được cấp quyền đọc và ghi file JSON.');
   await fileWriteQueue;
   const file=await handle.getFile();
   const text=await file.text();
@@ -393,7 +429,34 @@ async function activateJsonFile(handle){
   localFileText=text;
   setJsonReady(true);
   setJsonStatus('Đã đọc từ: '+handle.name);
+  jsonFileButton.textContent='Đổi file JSON';
+  resumeJsonButton.hidden=true;
   renderRefs();
+}
+
+async function openJsonFile(handle){
+  const permission=await handle.requestPermission({mode:'readwrite'});
+  if(permission!=='granted')throw new Error('Chưa được cấp quyền đọc và ghi file JSON.');
+  await activateJsonFile(handle);
+}
+
+async function restoreJsonFile(){
+  jsonFileButton.disabled=true;
+  try{
+    rememberedJsonHandle=await storedJsonHandle();
+    if(!rememberedJsonHandle)return;
+    jsonFileButton.textContent='Đổi file JSON';
+    if(await rememberedJsonHandle.queryPermission({mode:'readwrite'})==='granted'){
+      await activateJsonFile(rememberedJsonHandle);
+    }else{
+      setJsonStatus('Bấm “Mở lại file đã lưu” để cấp quyền cho '+rememberedJsonHandle.name);
+      resumeJsonButton.hidden=false;
+    }
+  }catch{
+    if(rememberedJsonHandle)setJsonStatus('Không mở lại được '+rememberedJsonHandle.name+' · hãy đổi file JSON.');
+  }finally{
+    jsonFileButton.disabled=false;
+  }
 }
 
 function renderRefs(){
@@ -404,7 +467,20 @@ function renderRefs(){
   if(!refs.length){list.innerHTML='<div class="ref-empty">Chưa có mã nào. Bấm "+ Thêm mã".</div>';return;}
   if(!visibleRefs.length){list.innerHTML='<div class="ref-empty">Không tìm thấy tên phù hợp.</div>';return;}
   list.innerHTML='';
-  visibleRefs.forEach((r,idx)=>{
+
+  const sortedRefs=[...visibleRefs].sort((a,b)=>{
+    const aInactive=(a.locked||a.stopped)?1:0;
+    const bInactive=(b.locked||b.stopped)?1:0;
+    if(aInactive!==bInactive) return aInactive-bInactive;
+
+    const pctA=a.limit>0?a.used/a.limit:0;
+    const pctB=b.limit>0?b.used/b.limit:0;
+    if(Math.abs(pctB-pctA)>0.0001) return pctB-pctA;
+    if(b.used!==a.used) return b.used-a.used;
+    return (b.limit||0)-(a.limit||0);
+  });
+
+  sortedRefs.forEach((r,idx)=>{
     const isLocked=!!r.locked;
     const pct=r.limit>0?r.used/r.limit:0,rem=r.limit-r.used;
     const isFull=r.used>=r.limit,isDanger=!isFull&&pct>=0.8,isWarn=!isFull&&!isDanger&&pct>=0.6;
@@ -621,25 +697,45 @@ importJsonFile.addEventListener('change', async () => {
     importJsonFile.value = '';
   }
 });
-document.getElementById('btnJsonFile').addEventListener('click',async()=>{
+resumeJsonButton.addEventListener('click',async()=>{
+  if(!rememberedJsonHandle)return;
+  resumeJsonButton.disabled=jsonFileButton.disabled=true;
+  try{
+    await openJsonFile(rememberedJsonHandle);
+  }catch(error){
+    setJsonStatus(error.message || 'Không mở lại được file đã lưu.');
+  }finally{
+    resumeJsonButton.disabled=jsonFileButton.disabled=false;
+  }
+});
+jsonFileButton.addEventListener('click',async()=>{
   if(sharedQuickCode){await refreshSharedRefs();return;}
   if(!window.showOpenFilePicker){
     setJsonStatus('Cần Chrome hoặc Edge để mở và lưu trực tiếp file JSON');
     showToast('⚠ Trình duyệt không hỗ trợ mở file để tự lưu');
     return;
   }
+  jsonFileButton.disabled=resumeJsonButton.disabled=true;
   try{
     const [handle]=await window.showOpenFilePicker({
       multiple:false,
       types:[{description:'File JSON',accept:{'application/json':['.json']}}]
     });
-    await activateJsonFile(handle);
+    await openJsonFile(handle);
+    rememberedJsonHandle=handle;
+    try{
+      await storedJsonHandle(handle);
+    }catch{
+      setJsonStatus('Đã đọc từ '+handle.name+' · trình duyệt không lưu được lựa chọn cho lần sau.');
+    }
     showToast('✓ Đã đọc dữ liệu từ '+handle.name);
   }catch(error){
     if(error.name==='AbortError')return;
     console.error('Không thể chọn file JSON:',error);
     setJsonStatus('Không đọc được file JSON');
     showToast('⚠ Không đọc được file JSON');
+  }finally{
+    jsonFileButton.disabled=resumeJsonButton.disabled=false;
   }
 });
 document.getElementById('btnExportJson').addEventListener('click',()=>{
@@ -740,10 +836,12 @@ if(sharedQuickCode){
   readMatching();
   document.getElementById('btnImportJson').hidden=false;
   document.getElementById('sharedQuickCodeLink').hidden=true;
-  document.getElementById('btnJsonFile').textContent='Làm mới';
+  jsonFileButton.textContent='Làm mới';
   setJsonStatus('Đang kết nối QuickCode.json…');
   refreshSharedRefs();
   setInterval(refreshSharedRefs,2000);
+}else if(window.showOpenFilePicker){
+  void restoreJsonFile();
 }
 </script>
 </body>

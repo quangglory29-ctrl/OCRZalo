@@ -45,7 +45,7 @@ echo (De dung chia se: Tat cua so nay hoac bam Ctrl + C)
 echo ============================================================
 echo.
 
-"%CF_EXE%" tunnel --url http://127.0.0.1:%PORT%
+"%CF_EXE%" tunnel --url http://127.0.0.1:%PORT% --http-host-header 127.0.0.1
 
 echo.
 echo Ket noi da dung.

@@ -1,5 +1,21 @@
 # OCR cơ bản bằng Python
 
+## Dùng Gemini để đọc mã ảnh Zalo Web
+
+Đặt biến `GEMINI_API_KEY` trong phiên PowerShell chạy backend rồi khởi động lại
+dịch vụ. Chạy từ thư mục `ocr_tool`:
+
+```powershell
+$env:GEMINI_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'Gemini API key' -AsSecureString)).Password
+.\chay_bot.cmd
+```
+
+Extension vẫn gửi ảnh vào địa chỉ cục bộ. Khi có key, backend gửi ảnh cần đọc
+lên Gemini 3.1 Flash-Lite và xử lý kết quả qua QuickCode. Giới hạn mỗi ảnh gửi
+Gemini là 14 MiB. Nếu Gemini lỗi, lượt đó báo lỗi để quét lại. Khi biến
+`GEMINI_API_KEY` trống, trang nhận ảnh sử dụng Tesseract như trước.
+Tùy chọn này áp dụng cho trang nhận ảnh và extension Zalo Web.
+
 ## Giao diện web kéo thả
 
 Bổ sung tìm viền màn hình cho ảnh có bóng/phản chiếu. Nếu không tìm thấy màn hình, OCR so sánh cả ảnh xám gốc và ảnh đã lọc để tránh xóa mất chữ; tối đa 9 lượt OCR thay vì 5 trong trường hợp này. Điểm tin cậy chỉ dùng chọn phương án, không bảo đảm dữ liệu đúng.

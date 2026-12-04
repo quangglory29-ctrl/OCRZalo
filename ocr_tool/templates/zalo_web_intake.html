@@ -74,6 +74,20 @@
         <button>Xem ngày</button>
       </form>
       <h2 id="scan-log">Nhật ký mã đọc được</h2>
+      <form method="get" action="{{ url_for('.index', _anchor='scan-log') }}" class="actions" style="margin-bottom:12px;gap:10px;align-items:center">
+        <input name="day" type="hidden" value="{{ day }}">
+        <label style="display:flex;align-items:center;gap:6px">
+          <strong>Tìm kiếm:</strong>
+          <input id="scanLogSearchInput" name="code" value="{{ code }}" maxlength="50" placeholder="Nhập mã hoặc người gửi (vd: M127, Khải)..." style="width:310px">
+        </label>
+        <button type="submit">Tìm</button>
+        {% if code %}
+          <a href="{{ url_for('.index', day=day, _anchor='scan-log') }}" style="font-size:14px">Bỏ lọc</a>
+          <span class="muted" style="font-size:13px">(Đang lọc theo: <strong>{{ code }}</strong>)</span>
+        {% else %}
+          <span id="scanLogMatchCount" class="muted" style="font-size:13px"></span>
+        {% endif %}
+      </form>
       {% if scan_log %}
         <div class="table-scroll">
           <table>
@@ -98,12 +112,43 @@
             </tbody>
           </table>
         </div>
+        <script>
+        (function() {
+          const input = document.getElementById('scanLogSearchInput');
+          const countSpan = document.getElementById('scanLogMatchCount');
+          const table = document.querySelector('#scan-log ~ form ~ .table-scroll table, #scan-log ~ .table-scroll table');
+          if (!input || !table) return;
+          const rows = Array.from(table.querySelectorAll('tbody tr'));
+          function filterRows() {
+            const q = input.value.trim().toLowerCase().replace(/\s+/g, ' ');
+            if (!q) {
+              rows.forEach(tr => tr.style.display = '');
+              if (countSpan) countSpan.textContent = '';
+              return;
+            }
+            let visible = 0;
+            rows.forEach(tr => {
+              const codeCell = tr.children[1];
+              const senderCell = tr.children[3];
+              const codeText = (codeCell ? codeCell.textContent : '').toLowerCase();
+              const senderText = (senderCell ? senderCell.textContent : '').toLowerCase().replace(/\u00a0/g, ' ');
+              const match = codeText.includes(q) || senderText.includes(q);
+              tr.style.display = match ? '' : 'none';
+              if (match) visible++;
+            });
+            if (countSpan) {
+              countSpan.textContent = '(Khớp ' + visible + '/' + rows.length + ' bản ghi)';
+            }
+          }
+          input.addEventListener('input', filterRows);
+        })();
+        </script>
         <nav class="actions" aria-label="Trang nhật ký mã">
           {% if log_page > 1 %}<a href="{{ url_for('.index', day=day, code=code, log_page=log_page-1, _anchor='scan-log') }}">‹ Trước</a>{% endif %}
           {% if more_log %}<a href="{{ url_for('.index', day=day, code=code, log_page=log_page+1, _anchor='scan-log') }}">Sau ›</a>{% endif %}
         </nav>
       {% else %}
-        <p class="muted">Chưa có ảnh đọc được mã trong ngày này.</p>
+        <p class="muted">{% if code %}Không tìm thấy ảnh nào khớp với mã <strong>{{ code }}</strong> trong ngày này.{% else %}Chưa có ảnh đọc được mã trong ngày này.{% endif %}</p>
       {% endif %}
       <h2>Đối chiếu với QuickCode</h2>
       <p class="muted">OCR đếm ảnh theo ngày gửi đang chọn. QuickCode hiển thị số đã dùng và hạn mức hiện tại của từng mục.</p>
@@ -136,11 +181,20 @@
     </section>
     <section aria-labelledby="history-title">
       <h2 id="history-title">Nhật ký ảnh đã lưu</h2>
-      <form method="get" action="{{ url_for('.index', _anchor='history-title') }}" class="actions">
+      <form method="get" action="{{ url_for('.index', _anchor='history-title') }}" class="actions" style="align-items:center;gap:10px;flex-wrap:wrap">
         <input name="day" type="hidden" value="{{ day }}">
-        <label>Lọc theo mã <input name="code" value="{{ code }}" maxlength="30" placeholder="Tất cả mã"></label>
-        <button>Lọc</button>
-        {% if code %}<a href="{{ url_for('.index', day=day, _anchor='history-title') }}">Bỏ lọc</a>{% endif %}
+        <label style="display:flex;align-items:center;gap:6px">
+          <strong>Lọc theo mã:</strong>
+          <input id="historyCodeInput" name="code" value="{{ code }}" maxlength="50" placeholder="Nhập mã hoặc 'Chưa tìm thấy mã'..." style="width:280px">
+        </label>
+        <button type="submit">Lọc</button>
+        <a href="{{ url_for('.index', day=day, code='Chưa tìm thấy mã', _anchor='history-title') }}" style="display:inline-block;padding:6px 12px;background:#c25e00;color:white;border-radius:6px;text-decoration:none;font-weight:600;font-size:14px">⚠️ Chưa tìm thấy mã</a>
+        {% if code %}
+          <a href="{{ url_for('.index', day=day, _anchor='history-title') }}" style="font-size:14px">Bỏ lọc</a>
+          <span class="muted" style="font-size:13px">(Đang lọc: <strong>{{ code }}</strong>)</span>
+        {% else %}
+          <span id="historyMatchCount" class="muted" style="font-size:13px"></span>
+        {% endif %}
       </form>
       {% if photos %}
         <div class="table-scroll">
@@ -175,6 +229,37 @@
             </tbody>
           </table>
         </div>
+        <script>
+        (function() {
+          const input = document.getElementById('historyCodeInput');
+          const countSpan = document.getElementById('historyMatchCount');
+          const table = document.querySelector('#history-title ~ form ~ .table-scroll table, #history-title ~ .table-scroll table');
+          if (!input || !table) return;
+          const rows = Array.from(table.querySelectorAll('tbody tr'));
+          function filterHistoryRows() {
+            const q = input.value.trim().toLowerCase().replace(/\s+/g, ' ');
+            if (!q) {
+              rows.forEach(tr => tr.style.display = '');
+              if (countSpan) countSpan.textContent = '';
+              return;
+            }
+            let visible = 0;
+            rows.forEach(tr => {
+              const codeCell = tr.children[0];
+              const senderCell = tr.children[2];
+              const codeText = (codeCell ? codeCell.textContent : '').toLowerCase();
+              const senderText = (senderCell ? senderCell.textContent : '').toLowerCase().replace(/\u00a0/g, ' ');
+              const match = codeText.includes(q) || senderText.includes(q);
+              tr.style.display = match ? '' : 'none';
+              if (match) visible++;
+            });
+            if (countSpan) {
+              countSpan.textContent = '(Khớp ' + visible + '/' + rows.length + ' bản ghi)';
+            }
+          }
+          input.addEventListener('input', filterHistoryRows);
+        })();
+        </script>
       {% else %}
         <p class="muted">Chưa có ảnh phù hợp.</p>
       {% endif %}

@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -13,9 +14,11 @@ from urllib.request import Request, urlopen
 from flask import Blueprint, abort, current_app, jsonify, redirect, render_template, request, send_file, url_for
 from PIL import Image
 
+from gemini_reader import GeminiReadError, read_codes
 from referral_code import read_known_referral_code, read_referral_code
 from quickcode_sync import (OCR_KEYS, QUICKCODE, QUICKCODE_ADDRESS, REFERRAL_CODE_FORMAT,
-                            matching_rows, reverse_referral_index, web_photo_counter_key)
+                            matching_rows, nearest_known_referral_codes, reverse_referral_index,
+                            web_photo_counter_key)
 
 
 intake = Blueprint("zalo_web_intake", __name__)
@@ -78,14 +81,30 @@ def index():
         day = date.fromisoformat(request.args.get("day", today.isoformat())).isoformat()
     except ValueError:
         abort(400)
-    code = request.args.get("code", "").strip().upper()
+    code = request.args.get("code", "").strip()
     page = max(1, min(1_000_000, request.args.get("page", 1, type=int)))
     log_page = max(1, min(1_000_000, request.args.get("log_page", 1, type=int)))
     where = "sent_day = ?"
     params = [day]
-    if code:
-        where += " AND code = ?"
-        params.append(code)
+    scanned_where = "photos.sent_day = ? AND photos.code IS NOT NULL"
+    scanned_params = [day]
+    is_null_code = code.lower() in ("chưa tìm thấy mã", "chua tim thay ma", "chưa tìm thấy", "chua tim thay", "chưa có mã", "chua co ma", "chưa", "none", "null", "__none__")
+    if is_null_code:
+        where += " AND code IS NULL"
+        scanned_where += " AND 0"
+        limit_scanned = 0
+        offset_scanned = 0
+    elif code:
+        search_pattern = "%" + "%".join(code.split()) + "%"
+        where += " AND (code LIKE ? OR sender LIKE ?)"
+        params.extend([search_pattern, search_pattern])
+        scanned_where += " AND (photos.code LIKE ? OR photos.sender LIKE ?)"
+        scanned_params.extend([search_pattern, search_pattern])
+        limit_scanned = 10000
+        offset_scanned = 0
+    else:
+        limit_scanned = PAGE_SIZE + 1
+        offset_scanned = (log_page - 1) * PAGE_SIZE
     with evidence_db() as db:
         scanned = db.execute(f"""
             SELECT photos.id, photos.sent_at, photos.sender, photos.code, web_quickcode.code AS queued_code,
@@ -95,9 +114,9 @@ def index():
             FROM photos LEFT JOIN web_quickcode ON photos.id = web_quickcode.photo_id
             LEFT JOIN reverse_web_quickcode ON photos.id = reverse_web_quickcode.photo_id
             LEFT JOIN photo_scan_markers ON photos.id = photo_scan_markers.photo_id
-            WHERE photos.sent_day = ? AND photos.code IS NOT NULL
+            WHERE {scanned_where}
             ORDER BY photos.id DESC LIMIT ? OFFSET ?
-        """, (day, PAGE_SIZE + 1, (log_page - 1) * PAGE_SIZE)).fetchall()
+        """, (*scanned_params, limit_scanned, offset_scanned)).fetchall()
         counts = db.execute("""
             SELECT code, COUNT(*) AS total FROM photos
             WHERE sent_day = ? AND code IS NOT NULL GROUP BY code ORDER BY total DESC, code
@@ -127,7 +146,7 @@ def index():
     exact_index = reverse_referral_index(refs)
     credited_keys = {key for ref in refs for key in ref.get(OCR_KEYS, [])}
     scan_log = []
-    for item in scanned[:PAGE_SIZE]:
+    for item in (scanned if code else scanned[:PAGE_SIZE]):
         credited = web_photo_counter_key(item["id"]) in credited_keys
         changed = bool(item["queued_code"] and item["queued_code"] != item["code"])
         matched = (len(exact_index.get(item["code"], [])) == 1 if item["reverse_lookup"]
@@ -145,7 +164,7 @@ def index():
         scan_log.append((item, status, bool(item["queued_code"] and not credited and not changed)))
     return render_template("zalo_web_intake.html", day=day, today=today.isoformat(),
                            comparison=comparison, scan_log=scan_log, log_page=log_page,
-                           more_log=len(scanned) > PAGE_SIZE,
+                           more_log=False if code else len(scanned) > PAGE_SIZE,
                            quickcode_error=quickcode_error, quickcode_url=QUICKCODE_ADDRESS + "/",
                            code=code, photos=rows[:PAGE_SIZE], page=page, more=len(rows) > PAGE_SIZE,
                            home=current_app.config["INTAKE_HOME"])
@@ -276,12 +295,23 @@ def scan():
         except (OSError, ValueError):
             return jsonify(error="Chưa đọc được QuickCode.json để đối chiếu mã."), 503
     try:
-        if reverse:
+        gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if gemini_key:
+            codes = read_codes(image, mime, gemini_key, reverse=reverse)
+            if reverse:
+                exact = codes.intersection(code_index)
+                codes = exact if exact or reverse_matching == "strict" else nearest_known_referral_codes(codes, code_index)
+            code = next(iter(codes)) if len(codes) == 1 else None
+            if reverse and code is not None and len(code_index[code]) != 1:
+                code = None
+        elif reverse:
             code = read_known_referral_code(BytesIO(image), code_index.keys(), strict=reverse_matching == "strict")
             if len(code_index.get(code, [])) != 1:
                 code = None
         else:
             code = read_referral_code(BytesIO(image))
+    except GeminiReadError as error:
+        return jsonify(error=str(error)), error.status
     except (OSError, RuntimeError, ValueError, Image.DecompressionBombError):
         return jsonify(error="OCR chưa đọc được ảnh. Bạn có thể thử lại."), 422
     code = code.upper() if code else None

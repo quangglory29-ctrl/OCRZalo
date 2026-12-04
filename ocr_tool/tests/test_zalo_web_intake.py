@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta
 from io import BytesIO
+import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -16,6 +18,7 @@ from zalo_batches import write_records
 
 class ZaloWebIntakeTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, {"GEMINI_API_KEY": ""}))
         self.directory = TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.db_patch = patch.object(intake, "DB_PATH", Path(self.directory.name) / "photos.sqlite3")
@@ -60,6 +63,32 @@ class ZaloWebIntakeTests(unittest.TestCase):
         response = self.submit(headers=extension)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()["code"], "K380")
+
+    def test_extension_uses_gemini_and_retries_an_incomplete_result(self):
+        extension = {"Origin": "chrome-extension://" + "a" * 32, "X-Zalo-OCR-Extension": "1"}
+        result = {"candidates": [{"finishReason": "MAX_TOKENS"}]}
+
+        def gemini_http(request, timeout):
+            self.assertEqual(request.get_header("X-goog-api-key"), "test-key")
+            self.assertNotIn("test-key", request.full_url)
+            part = json.loads(request.data)["contents"][0]["parts"][0]["inlineData"]
+            self.assertEqual(part["mimeType"], "image/png")
+            return BytesIO(json.dumps(result).encode())
+
+        with (patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}),
+              patch("gemini_reader.urlopen", side_effect=gemini_http) as gemini):
+            response = self.submit(headers=extension)
+            self.assertEqual(response.status_code, 502)
+            result["candidates"][0] = {
+                "finishReason": "STOP",
+                "content": {"parts": [{"text": '{"codes":["0919803535"]}'}]},
+            }
+            saved = self.submit(headers=extension).get_json()
+            self.assertEqual(saved["code"], "0919803535")
+            self.assertFalse(saved["duplicate"])
+            self.assertTrue(self.submit(headers=extension).get_json()["duplicate"])
+            self.assertEqual(gemini.call_count, 2)
+            self.ocr.assert_not_called()
 
     def test_marker_batch_scans_an_already_recorded_image_and_counts_each_batch(self):
         image = BytesIO()
