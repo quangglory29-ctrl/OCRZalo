@@ -199,6 +199,7 @@ input[type="text"]:focus{border-color:#999;background:#fff}
     <div class="add-form" id="addForm">
       <div class="add-form-row">
         <input type="text" id="refNameInput" placeholder="VD: S29 - Bac A Bank">
+        <input type="text" id="refCodeInput" placeholder="Mã giới thiệu" maxlength="20" hidden>
         <div class="stepper">
           <button class="sb" data-t="refLimitInput" data-d="-1">−</button>
           <input type="number" id="refLimitInput" min="1" value="30">
@@ -288,7 +289,9 @@ document.getElementById('genBtn').addEventListener('click',()=>{
 
 // ── Referral Manager ──
 let refs=[],editingId=null,jsonFileHandle=null,fileSyncReady=false,fileWriteQueue=Promise.resolve();
-const sharedQuickCode=location.origin==='http://127.0.0.1:8765';
+const sharedQuickCode=document.body.dataset.quickcodeShared==='1'||location.origin==='http://127.0.0.1:8765';
+const sharedJsonHeaders={'Content-Type':'application/json'};
+if(document.body.dataset.quickcodeCsrf)sharedJsonHeaders['X-CSRF-Token']=document.body.dataset.quickcodeCsrf;
 const jsonFileButton=document.getElementById('btnJsonFile');
 const resumeJsonButton=document.getElementById('btnResumeJson');
 let rememberedJsonHandle=null;
@@ -345,7 +348,7 @@ function saveSharedRefs(){
   fileWriteQueue=fileWriteQueue.then(async()=>{
     if(epoch!==sharedEpoch)return;
     const response=await fetch('/api/quickcode',{
-      method:'PUT',headers:{'Content-Type':'application/json'},
+      method:'PUT',headers:sharedJsonHeaders,
       body:`{"refs":${snapshot},"edit_revision":${JSON.stringify(sharedEditRevision)}}`
     });
     const view=await response.json();
@@ -463,7 +466,8 @@ function renderRefs(){
   const _sy=window.scrollY;
   const list=document.getElementById('refList');
   const query=normalizeSearchText(document.getElementById('refSearchInput').value);
-  const visibleRefs=query?refs.filter(r=>normalizeSearchText(r.name).includes(query)):refs;
+  const visibleRefs=query?refs.filter(r=>normalizeSearchText(r.name).includes(query)||
+    normalizeSearchText(r.lastCode||'').includes(query)):refs;
   if(!refs.length){list.innerHTML='<div class="ref-empty">Chưa có mã nào. Bấm "+ Thêm mã".</div>';return;}
   if(!visibleRefs.length){list.innerHTML='<div class="ref-empty">Không tìm thấy tên phù hợp.</div>';return;}
   list.innerHTML='';
@@ -493,33 +497,38 @@ function renderRefs(){
     div.className='ref-item'+(ic?' '+ic:'')+(isLocked?' locked':'');
     div.dataset.id=r.id;
     div.draggable=true;
+    const safeId=r.id.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;').replaceAll('>','&gt;');
 
     div.innerHTML=
       '<div class="ref-row1">'+
         '<span class="drag-handle" title="Kéo để sắp xếp">⠿</span>'+
-        '<span class="ref-name" title="'+r.name+'">'+r.name+'</span>'+
+        '<span class="ref-name"></span>'+
         '<span class="badge '+bdg+'">'+btxt+'</span>'+(r.stopped?'<span class="badge b-stop" style="margin-left:3px">🛑 Đã dừng</span>':'')+
 
       '</div>'+
       '<div class="prog-wrap"><div class="prog-bar '+bc+'" style="width:'+Math.min(pct*100,100).toFixed(1)+'%"></div></div>'+
       '<div class="ref-row2">'+
         '<div class="ref-left">'+
-          '<button class="ab copy-ref big" data-a="cpy" data-id="'+r.id+'"'+(isLocked?' disabled':'')+' title="Copy tên mã">📋 Copy</button>'+
-          '<button class="ab'+(isLocked?' lock-on':'')+'" data-a="lock" data-id="'+r.id+'" title="'+(isLocked?'Mở khoá':'Khoá mã')+'">'+(isLocked?'🔒':'🔓')+'</button>'+
-          '<button class="ab" data-a="edit" data-id="'+r.id+'"'+(isLocked?' disabled':'')+' title="Sửa">✏️</button>'+
-          '<button class="ab del" data-a="del" data-id="'+r.id+'"'+(isLocked?' disabled':'')+' title="Xoá">🗑️</button>'+
-          '<button class="ab'+(r.stopped?' stop-on':'')+'"'+(isLocked?' disabled':'')+' data-a="stop" data-id="'+r.id+'" title="'+(r.stopped?'Bỏ dừng':'Báo dừng')+'">⏹</button>'+
+          '<button class="ab copy-ref big" data-a="cpy" data-id="'+safeId+'"'+(isLocked?' disabled':'')+' title="Copy tên mã">📋 Copy</button>'+
+          '<button class="ab'+(isLocked?' lock-on':'')+'" data-a="lock" data-id="'+safeId+'" title="'+(isLocked?'Mở khoá':'Khoá mã')+'">'+(isLocked?'🔒':'🔓')+'</button>'+
+          '<button class="ab" data-a="edit" data-id="'+safeId+'"'+(isLocked?' disabled':'')+' title="Sửa">✏️</button>'+
+          '<button class="ab del" data-a="del" data-id="'+safeId+'"'+(isLocked?' disabled':'')+' title="Xoá">🗑️</button>'+
+          '<button class="ab'+(r.stopped?' stop-on':'')+'"'+(isLocked?' disabled':'')+' data-a="stop" data-id="'+safeId+'" title="'+(r.stopped?'Bỏ dừng':'Báo dừng')+'">⏹</button>'+
         '</div>'+
         '<div class="ref-right">'+
           '<div class="istepper">'+
-            '<button class="isb" data-a="dec" data-id="'+r.id+'"'+(r.used<=0||isLocked?' disabled':'')+'>−</button>'+
-            '<input class="isv" type="number" min="0" value="'+r.used+'" data-id="'+r.id+'"'+(isLocked?' disabled':'')+'>'+
-            '<button class="isb" data-a="inc" data-id="'+r.id+'"'+(isLocked?' disabled':'')+'>+</button>'+
+            '<button class="isb" data-a="dec" data-id="'+safeId+'"'+(r.used<=0||isLocked?' disabled':'')+'>−</button>'+
+            '<input class="isv" type="number" min="0" value="'+r.used+'" data-id="'+safeId+'"'+(isLocked?' disabled':'')+'>'+
+            '<button class="isb" data-a="inc" data-id="'+safeId+'"'+(isLocked?' disabled':'')+'>+</button>'+
           '</div>'+
           '<span class="ref-count"><strong>'+r.used+'</strong>/'+r.limit+(isLocked?'':(rem>=0?' · còn <strong>'+rem+'</strong>':' · dư <strong>'+(-rem)+'</strong>'))+'</span>'+
         '</div>'+
       '</div>'+
-      (r.lastCode?'<div class="ref-last">Vừa tạo: <span>'+r.lastCode+'</span></div>':'');
+      (r.lastCode?'<div class="ref-last">Vừa tạo: <span></span></div>':'');
+    const nameElement=div.querySelector('.ref-name');
+    nameElement.title=r.name;
+    nameElement.textContent=r.name;
+    if(r.lastCode)div.querySelector('.ref-last span').textContent=r.lastCode;
     list.appendChild(div);
   });
 
@@ -632,7 +641,6 @@ document.getElementById('refList').addEventListener('click',e=>{
   const id=btn.dataset.id,a=btn.dataset.a;
   const r=refs.find(x=>x.id===id);
   if(!r)return;
-
   // Khoá thì chặn mọi thao tác trừ unlock
   if(r.locked && a!=='lock'){showToast('🔒 Mã đang bị khoá');return;}
 
@@ -654,6 +662,7 @@ document.getElementById('refList').addEventListener('click',e=>{
     editingId=r.id;
     _savedScroll=window.scrollY;
     document.getElementById('refNameInput').value=r.name;
+    document.getElementById('refCodeInput').value=r.lastCode||'';
     document.getElementById('refLimitInput').value=r.limit;
     const form=document.getElementById('addForm');
     form.classList.add('visible');
@@ -680,7 +689,7 @@ importJsonFile.addEventListener('change', async () => {
     if (replaceRevision && !window.confirm('Thay dữ liệu QuickCode bằng ' + imported.length + ' mục từ file này? QuickCode sẽ lưu một bản sao dữ liệu hiện tại.')) return;
     const response = await fetch('/api/quickcode', {
       method: 'POST',
-      headers: {'Content-Type': 'application/json'},
+      headers: sharedJsonHeaders,
       body: JSON.stringify({refs: imported, replace_revision: replaceRevision})
     });
     if (response.status === 405) {
@@ -749,6 +758,7 @@ document.getElementById('btnExportJson').addEventListener('click',()=>{
 document.getElementById('btnShowAdd').addEventListener('click',()=>{
   editingId=null;
   document.getElementById('refNameInput').value='';
+  document.getElementById('refCodeInput').value='';
   document.getElementById('refLimitInput').value='30';
   document.getElementById('addForm').classList.add('visible');
   document.getElementById('refNameInput').focus();
@@ -757,15 +767,19 @@ document.getElementById('btnCancelRef').addEventListener('click',()=>{editingId=
 document.getElementById('btnSaveRef').addEventListener('click',()=>{
   const name=document.getElementById('refNameInput').value.trim();
   const limit=parseInt(document.getElementById('refLimitInput').value);
+  const lastCode=document.getElementById('refCodeInput').value.trim().toUpperCase();
   if(!name){showToast('⚠ Nhập tên mã');return;}
   if(hasDuplicateRefName(name)){showToast('⚠ Tên mã đã tồn tại');return;}
   if(!limit||limit<1){showToast('⚠ Nhập hạn ngạch');return;}
+  if(sharedQuickCode && lastCode && !/^(?=.{4,20}$)[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(lastCode)){
+    showToast('⚠ Mã cần từ 4 đến 20 ký tự, gồm chữ, số hoặc dấu gạch nối');return;
+  }
   if(editingId){
     const r=refs.find(x=>x.id===editingId);
-    if(r){r.name=name;r.limit=limit;}
+    if(r){r.name=name;r.limit=limit;if(sharedQuickCode)r.lastCode=lastCode;}
     showToast('Đã cập nhật');
   } else {
-    refs.unshift({id:Date.now().toString(),name,limit,used:0,lastCode:'',locked:false});
+    refs.unshift({id:Date.now().toString(),name,limit,used:0,lastCode,locked:false});
     showToast('Đã thêm mã');
   }
   editingId=null;saveRefs();renderRefs();
@@ -798,6 +812,8 @@ document.getElementById('refDropdown').addEventListener('click',e=>{
 
 setJsonReady(false);
 if(sharedQuickCode){
+  document.getElementById('refCodeInput').hidden=false;
+  document.getElementById('refSearchInput').value=new URLSearchParams(location.search).get('q')||'';
   const strictMatching = document.getElementById('strictMatching');
   const matchingStatus = document.getElementById('ocrMatchingStatus');
   const showMatching = strict => {
@@ -820,7 +836,7 @@ if(sharedQuickCode){
     strictMatching.disabled = true;
     try{
       const response = await fetch('/api/quickcode/settings', {
-        method:'PUT', headers:{'Content-Type':'application/json'},
+        method:'PUT', headers:sharedJsonHeaders,
         body:JSON.stringify({strict_matching:desired})
       });
       if(!response.ok) throw new Error();

@@ -1,0 +1,6 @@
+{
+  "name": "zalo-local-ocr-extension",
+  "private": true,
+  "scripts": {"build": "node build-ocr.cjs"},
+  "dependencies": {"tesseract.js": "6.0.1"}
+}

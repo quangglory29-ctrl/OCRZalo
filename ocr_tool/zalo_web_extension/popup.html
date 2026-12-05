@@ -4,83 +4,108 @@
   <meta charset="utf-8">
   <title>Quét ảnh Zalo</title>
   <style>
-    body { margin: 0; padding: 16px; font: 14px/1.45 system-ui, sans-serif; color: #14283b; background: #eef4f7; }
-    h1 { font-size: 18px; }
-    h2 { font-size: 16px; }
+    :root { color-scheme: light; --ink:#14283b; --muted:#52677b; --teal:#08635e; --line:#dbe4ec; }
+    * { box-sizing:border-box; }
+    body { margin:0 auto; max-width:680px; padding:14px; font:14px/1.45 system-ui,sans-serif; color:var(--ink); background:#f0f4f6; }
+    h1 { margin:0; font-size:20px; }
+    h2 { margin:0 0 8px; font-size:15px; }
     label { display: grid; gap: 4px; margin: 8px 0; }
     label.checkbox { display: flex; align-items: center; gap: 6px; }
-    input, button, select { padding: 6px; font: inherit; }
+    input, button, select { min-width:0; padding:7px 9px; font:inherit; color:inherit; border:1px solid #b7c8d3; border-radius:7px; background:#fff; }
+    button { cursor:pointer; font-weight:600; }
+    button:disabled { cursor:default; opacity:.55; }
+    .primary { background:var(--teal); color:white; border-color:var(--teal); }
+    .stop { color:#932626; }
     [hidden] { display: none !important; }
     #sample { display: block; max-width: 150px; max-height: 150px; margin: 8px 0; }
     #status { overflow-wrap: anywhere; }
+    #status:empty, #auto-scan-status:empty { display:none; }
     #log, #error-log { max-height: 300px; overflow: auto; padding-left: 24px; overflow-wrap: anywhere; }
     #log li, #error-log li { margin-bottom: 7px; }
     #error-log li { white-space: pre-line; }
     .toolbar { display: flex; gap: 8px; flex-wrap: wrap; }
-    form, section { background: white; padding: 12px; border: 1px solid #dbe4ec; border-radius: 8px; margin-top: 12px; }
+    form, section { background:white; padding:11px 12px; border:1px solid var(--line); border-radius:10px; margin-top:9px; }
+    .header { display:flex; justify-content:space-between; gap:8px; align-items:baseline; }
+    .muted, #source { color:var(--muted); font-size:12px; }
+    .connection { margin-bottom:9px; }
+    #scan-server-status { margin:8px 0 0; font-size:13px; overflow-wrap:anywhere; }
+    .controls { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 125px),1fr)); gap:0 10px; }
+    .options { border-top:1px solid var(--line); margin-top:10px; padding-top:8px; }
+    #preview, #batch { border:0; padding:0; }
+    #scan-section > .toolbar { margin-top:10px; }
+    #auto-scan-controls { padding:10px; border:1px solid var(--line); border-radius:8px; background:#f7fafb; }
+    #auto-scan-status { margin:8px 0 0; }
+    #full-notice-groups { list-style:none; padding:0; }
+    #full-notice-groups li { display:flex; gap:8px; align-items:center; justify-content:space-between; margin:6px 0; }
+    #full-notice-groups span { overflow-wrap:anywhere; }
     #source { color: #52677b; }
     #batch-status { white-space: pre-line; background: #eef6f7; border-radius: 6px; padding: 8px; }
     #batch-status:empty { display: none; }
     #batch-status.scan-error { background: #fff1f0; color: #842020; border: 1px solid #db8787; }
     .navigation { display: flex; gap: 12px; flex-wrap: wrap; padding: 8px 0; }
     .navigation a { color: #075e65; font-weight: 650; }
+    #server-controls[inert], #server-tools[inert], #manual-pane[inert], #scan-once-actions[inert] { opacity:.55; }
     summary { cursor: pointer; font-weight: 650; }
   </style>
 </head>
 <body>
-  <h1>Quét ảnh giữa hai mốc</h1>
-  <p>Phiên bản 0.7.18</p>
-  <nav class="navigation" aria-label="Kết quả quét">
-    <a id="results-link" href="http://127.0.0.1:5000/nhan-anh" target="_blank" rel="noopener">Số liệu OCR và QuickCode ↗</a>
-    <a href="#chat-errors">Chat bị lỗi</a>
-    <a href="#scan-log">Nhật ký quét</a>
-  </nav>
-  <div class="toolbar">
-    <button type="button" id="show-zalo">Đến tab Zalo</button>
-    <button type="button" id="clear-draft" title="Xóa ô đã nhập, vùng xem trước và nhật ký của bảng này">Xóa dữ liệu tạm</button>
-  </div>
-  <p id="source"></p>
+  <div class="header"><h1>Quét ảnh Zalo</h1><small class="muted">0.7.30</small></div>
+  <section class="connection"><details id="server-settings" open>
+    <summary>Kết nối máy chủ</summary>
+    <label>Tên miền máy chủ <input id="scan-server" type="text" inputmode="url" spellcheck="false" placeholder="Ví dụ: webavc.vn"></label>
+    <label>Mã kết nối máy quét <input id="scan-token" type="password" autocomplete="off" placeholder="Nhận mã từ admin"></label>
+    <button type="button" id="save-scan-server">Lưu và kiểm tra kết nối</button>
+  </details>
+    <p id="scan-server-status" role="status">Đang tải cấu hình kết nối…</p>
+  </section>
+  <section id="scan-section" aria-labelledby="scan-title">
+  <h2 id="scan-title">Chế độ quét</h2>
+  <div id="server-controls" inert aria-disabled="true">
+  <label>Chọn chế độ
+    <select id="scan-mode">
+      <option value="auto" selected>Tự quét theo lịch (24/24)</option>
+      <option value="once">Quét một lượt</option>
+      <option value="test">Kiểm thử giữa hai mốc</option>
+    </select>
+  </label>
   <form id="batch">
-    <h2>Quét chat tự động</h2>
+    <div class="controls">
     <label>Phạm vi quét
-      <select id="category"><option value="current">Chỉ quét chat đang mở</option><option>Ưu tiên</option><option>Khác</option></select>
+      <select id="category"><option value="current" disabled hidden>Chỉ quét chat đang mở</option><option selected>Ưu tiên</option><option>Khác</option></select>
     </label>
     <label id="chat-limit-field" hidden>Số chat đầu tiên <input id="chat-limit" type="number" min="1" max="100" value="5" required disabled></label>
-    <label class="checkbox"><input id="skip-groups" type="checkbox" checked> Bỏ qua chat nhóm</label>
-    <label>So khớp khi Đọc ngược
-      <select id="reverse-matching">
-        <option value="strict">Cứng · Khớp chính xác</option>
-        <option value="soft">Mềm · Cho phép sai ký tự</option>
-      </select>
-    </label>
-    <p>Tiện ích tìm mốc cũ tối đa 25 giây. Khi tìm được mốc và có ảnh đến trong phạm vi quét, tiện ích gửi mốc mới. Nếu chưa thấy mốc cũ, tiện ích ghi lỗi trong bảng và bỏ qua chat.</p>
-    <div class="toolbar">
-      <button type="button" id="new-marker">Tạo và sao chép mốc</button>
-      <button id="run-batch">Kiểm tra ảnh và quét</button>
-      <button id="run-reverse" title="Đối chiếu chữ trên ảnh với mã trong QuickCode">Đọc ngược</button>
-      <button type="button" id="stop-batch" style="color:#a12727;font-weight:650" disabled>Dừng khẩn cấp</button>
     </div>
-    <label>Chế độ chạy liên tục
+    <label class="checkbox"><input id="skip-groups" type="checkbox" checked> Bỏ qua chat nhóm</label>
+    <div id="scan-once-actions" class="toolbar" hidden>
+      <button id="run-batch" class="primary">Quét ngay</button>
+      <button id="run-reverse" title="Đối chiếu chữ trên ảnh với mã trong QuickCode">Đọc ngược</button>
+    </div>
+    <div id="scan-schedule">
+      <div class="controls">
+    <label>Chu kỳ quét
       <select id="repeat-mode">
         <option value="normal">Quét thường</option>
         <option value="reverse">Đọc ngược</option>
       </select>
     </label>
     <label>Số phút chờ sau mỗi lượt <input id="repeat-minutes" type="number" min="1" max="1440" value="5"></label>
-    <button id="run-repeat" disabled>Chạy liên tục</button>
-    <p>Chọn mục Ưu tiên hoặc Khác để chạy liên tục. Giữ cửa sổ Zalo và bảng tiện ích mở trong lúc chạy.</p>
+      </div>
+    </div>
+    <button type="submit" id="run-repeat" disabled hidden tabindex="-1">Bắt đầu lịch</button>
+    <details class="options">
+    <summary>Tùy chọn quét</summary>
+    <label>So khớp khi Đọc ngược
+      <select id="reverse-matching"><option value="strict">Khớp chính xác</option><option value="soft">Cho phép sai ký tự</option></select>
+    </label>
+    <div class="toolbar">
+      <button type="button" id="new-marker">Tạo và sao chép mốc</button>
+      <button type="button" id="check-zalo-category" disabled>Kiểm tra mục Zalo</button>
+    </div>
     <label id="generated-field" hidden>Mốc vừa tạo <input id="generated-marker" readonly></label>
-    <p id="batch-status" role="status"></p>
+    </details>
   </form>
-  <section id="chat-errors">
-    <h2>Chat bị lỗi</h2>
-    <p id="error-log-empty">Chưa có chat nào bị bỏ qua do lỗi.</p>
-    <ol id="error-log" aria-label="Chat bị lỗi, mới nhất ở trên"></ol>
-  </section>
-  <section id="scan-log"><h2>Nhật ký quét</h2><ol id="log" aria-label="Nhật ký quét, mới nhất ở trên"></ol></section>
-  <section><details>
-  <summary>Quét thủ công giữa hai mốc</summary>
-  <p>Mở chat và cuộn để tải đủ vùng giữa hai mã mốc.</p>
+  <div id="manual-pane" hidden>
+  <p class="muted">Mở chat và cuộn để tải đủ vùng giữa hai mốc. Ảnh chọn gửi được xử lý và lưu như lượt quét thường.</p>
   <form id="preview">
     <label>Tên người gửi trong chat <input id="sender" required maxlength="200"></label>
     <label>Tên nhóm hoặc cuộc trò chuyện <input id="conversation" maxlength="200" placeholder="Chat riêng có thể để trống"></label>
@@ -95,9 +120,76 @@
     <button id="check">Xem trước</button>
     <button type="button" id="scan" disabled>Quét và lưu</button>
   </form>
+  </div>
+  </div>
   <p id="status" role="status"></p>
+  <p id="batch-status" role="status"></p>
+  <div id="auto-scan-controls" class="options">
+    <div class="toolbar">
+      <button type="button" id="enable-auto-scan" class="primary" disabled>Bật tự quét</button>
+      <button type="button" id="disable-auto-scan" disabled>Tắt tự quét</button>
+    </div>
+    <p id="auto-scan-status" class="muted" role="status"></p>
+    <small id="auto-scan-hint" class="muted">Có thể đóng bảng extension. Giữ Chrome và Zalo Web mở.</small>
+  </div>
+  <div class="toolbar">
+    <button type="button" id="stop-batch" class="stop" disabled hidden>Dừng lượt đang chạy</button>
+  </div>
+  </section>
+  <div id="server-tools" inert aria-disabled="true">
+  <nav class="navigation" aria-label="Kết quả quét">
+    <a id="results-link" target="_blank" rel="noopener">Trang OCR ↗</a>
+  </nav>
+  <section><details><summary>Nhật ký và trạng thái ảnh</summary>
+  <div id="chat-errors" class="options">
+    <h2>Chat bị lỗi</h2>
+    <p id="error-log-empty">Chưa có chat nào bị bỏ qua do lỗi.</p>
+    <ol id="error-log" aria-label="Chat bị lỗi, mới nhất ở trên"></ol>
+  </div>
+  <div id="scan-log" class="options"><h2 id="scan-log-title">Nhật ký quét</h2><ol id="log" aria-label="Nhật ký quét, mới nhất ở trên"></ol></div>
+  <div class="options">
+    <h2>Ảnh trên máy chủ</h2>
+    <label>Mốc lượt cần xem <input id="batch-monitor-id" maxlength="55" placeholder="Mốc #OCR của lượt quét"></label>
+    <button type="button" id="batch-monitor-refresh">Cập nhật</button>
+    <p id="batch-monitor-status" role="status"></p>
+    <ul id="batch-monitor-photos"></ul>
+  </div></details></section>
+  <section><details>
+    <summary>Cài đặt extension</summary>
+    <div class="controls">
+      <label>Tìm mốc #OCR (giây)
+        <input id="marker-wait-seconds" type="number" min="1" max="120" step="1" value="25" required aria-describedby="scan-timeout-help">
+      </label>
+      <label>Chờ ảnh sau mốc (giây)
+        <input id="photo-wait-seconds" type="number" min="0" max="60" step="1" value="3" required aria-describedby="scan-timeout-help">
+      </label>
+    </div>
+    <p id="scan-timeout-help" class="muted">Tìm mốc tối đa 1–120 giây. Sau khi thấy mốc, có thể chờ ảnh thêm 0–60 giây. Cài đặt tự lưu.</p>
+    <details class="options">
+      <summary>Báo nhóm khi QuickCode đủ lượt</summary>
+      <p class="muted">Mỗi lần một mục từ dưới hạn mức lên đủ lượt, extension báo một lần cho mỗi nhóm. Khi lịch quét tắt, bảng đang mở vẫn kiểm tra để báo nhóm.</p>
+      <label>ID nhóm Zalo <input id="full-notice-group" placeholder="Ví dụ g123456"></label>
+      <div class="toolbar">
+        <button type="button" id="pick-notice-group">Dùng nhóm đang mở</button>
+        <button type="button" id="save-notice-group">Thêm nhóm</button>
+      </div>
+      <p id="full-notice-status" role="status"></p>
+      <p id="full-notice-empty" class="muted">Chưa có nhóm nhận thông báo.</p>
+      <ul id="full-notice-groups" aria-label="Nhóm đang nhận thông báo"></ul>
+      <button type="button" id="disable-notice-group" disabled>Tắt tất cả thông báo</button>
+    </details>
+    <div class="toolbar options">
+      <button type="button" id="show-zalo">Đến tab Zalo</button>
+      <button type="button" id="clear-draft">Xóa dữ liệu tạm</button>
+    </div>
+    <p id="source"></p>
   </details></section>
+  </div>
   <script src="batch.js"></script>
+  <script src="vendor/tesseract.min.js"></script>
+  <script src="queued_scan.js"></script>
+  <script src="full_notice.js"></script>
+  <script src="batch_monitor.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

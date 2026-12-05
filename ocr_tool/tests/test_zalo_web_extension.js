@@ -23,7 +23,9 @@ async function testSidePanelActionKeepsSource() {
   const opened = [];
   let clicked, removed;
   const chrome = {
-    storage: {session},
+    storage: {session, onChanged: {addListener() {}}},
+    runtime: {getURL: name => name, onStartup: {addListener() {}}, onInstalled: {addListener() {}}},
+    alarms: {onAlarm: {addListener() {}}},
     action: {onClicked: {addListener(fn) { clicked = fn; }}},
     sidePanel: {async open(options) { opened.push(options.windowId); }},
     windows: {onRemoved: {addListener(fn) { removed = fn; }}}
@@ -38,6 +40,36 @@ async function testSidePanelActionKeepsSource() {
   assert.equal((await session.get('scannerSource:3'))['scannerSource:3'], undefined);
 }
 
+async function testStoppingScheduleWhileRunnerOpensClosesRunner() {
+  const local = storageArea();
+  const session = storageArea();
+  await local.set({autoScan: {sourceTabId: 7}, queuedScanOrigin: 'https://ocr.example.test', queuedScanToken: 'test'});
+  const tabs = [{id: 7, windowId: 3, url: 'https://chat.zalo.me/'}];
+  let finishOpening;
+  const opening = new Promise(resolve => { finishOpening = resolve; });
+  const removed = [];
+  let storageChanged;
+  const context = vm.createContext({console, chrome: {
+    storage: {local, session, onChanged: {addListener(fn) { storageChanged = fn; }}},
+    runtime: {getURL: path => path, onStartup: {addListener() {}}, onInstalled: {addListener() {}}},
+    alarms: {onAlarm: {addListener() {}}, async get() {}, async clear() {}, async create() {}},
+    action: {onClicked: {addListener() {}}}, windows: {onRemoved: {addListener() {}}},
+    tabs: {async query() { return tabs.slice(); }, async create(options) {
+      await opening;
+      tabs.push({id: 8, url: options.url});
+    }, async remove(id) { removed.push(id); }}
+  }});
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../zalo_web_extension/background.js'), 'utf8'), context);
+  const starts = context.updateAutoRunner();
+  await new Promise(resolve => setImmediate(resolve));
+  await local.remove('autoScan');
+  storageChanged({autoScan: {oldValue: {sourceTabId: 7}}}, 'local');
+  finishOpening();
+  await starts;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(removed, [8], 'Recheck a stop request received while opening the runner tab');
+}
+
 async function testSourceBindingAndErrorLog() {
   const elements = new Map();
   function element(id) {
@@ -45,7 +77,7 @@ async function testSourceBindingAndErrorLog() {
       value: '', disabled: false, hidden: false, textContent: '', listeners: {},
       addEventListener(type, fn) { this.listeners[type] = fn; },
       replaceChildren(...children) { this.children = children; this.value = ''; },
-      removeAttribute() {},
+      removeAttribute() {}, setAttribute() {},
       add(option) {
         if (!this.children.length) this.value = option.value;
         this.children.push(option);
@@ -55,6 +87,7 @@ async function testSourceBindingAndErrorLog() {
   }
   const document = {
     getElementById: element,
+    addEventListener() {}, dispatchEvent() {},
     createElement() { return {textContent: ''}; },
     querySelector() { return null; }
   };
@@ -81,6 +114,7 @@ async function testSourceBindingAndErrorLog() {
   let groupTimeout = false;
   let groupPostTimeout = false;
   let ocrGate;
+  let zaloLockAvailable = true;
   const repeatTimers = new Map();
   let nextTimerId = 0;
   const groupUploads = [];
@@ -162,6 +196,7 @@ async function testSourceBindingAndErrorLog() {
             const photo = {id: 'photo-91', url: 'https://example.zdn.vn/photo.jpg', sent: '2026-11-04T11:00'};
             return [{result: {
               markers: ['#OCR-000000000001'], tailId: 'tail-91',
+              conversation: checking ? 'Nguyễn Mạnh' : undefined,
               photos: includeSecondPhoto ? [photo, {...photo, id: 'photo-extra'}] : [photo]
             }}];
           }
@@ -236,7 +271,7 @@ async function testSourceBindingAndErrorLog() {
       this.onload();
     }
   }
-  async function mountPanel() {
+  async function mountPanel(queued = false) {
     elements.clear();
     element('scan').disabled = true;
     element('preview').querySelectorAll = () =>
@@ -249,7 +284,7 @@ async function testSourceBindingAndErrorLog() {
     element('batch').reset = () => { element('generated-marker').value = ''; };
     const panel = vm.createContext({
       chrome, document, URL, AbortSignal, AbortController, FileReader, crypto: require('node:crypto').webcrypto,
-      navigator: {locks: {request: async (name, options, fn) => fn({name})}},
+      navigator: {locks: {request: async (name, options, fn) => fn(zaloLockAvailable ? {name} : null)}},
       setTimeout(fn, delay) {
         if (delay < 60000) return fn();
         const id = ++nextTimerId;
@@ -279,7 +314,7 @@ async function testSourceBindingAndErrorLog() {
       },
       console
     });
-    for (const script of ['batch.js', 'popup.js']) {
+    for (const script of queued ? ['batch.js', 'queued_scan.js', 'popup.js'] : ['batch.js', 'popup.js']) {
       vm.runInContext(fs.readFileSync(path.join(__dirname, '../zalo_web_extension', script), 'utf8'), panel);
     }
     await vm.runInContext('ready', panel);
@@ -315,6 +350,14 @@ async function testSourceBindingAndErrorLog() {
   onStorageChange({'scannerSource:3': {newValue: {tabId: 8}}}, 'session');
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(vm.runInContext('sourceTabId', context), 7, 'A running scan must keep its source');
+  element('scan-mode').value = 'auto';
+  onStorageChange({'scannerScheduleState:3': {newValue: {logEntries: [{time: '15:16', message: 'Chat đã chọn: ctv 3'}],
+    errorEntries: [{time: '15:16', name: 'ctv 3', reason: 'Không mở được chat'}]}}}, 'session');
+  assert.match(element('log').children[0].textContent, /ctv 3/);
+  assert.match(element('error-log').children[0].textContent, /Không mở được chat/);
+  element('scan-mode').value = 'once';
+  context.refreshScanLogs();
+  assert.ok(element('log').children.some(item => item.textContent.includes('Đã xem trước lượt nhóm')));
   vm.runInContext('busy = false', context);
   await element('scan').listeners.click();
   assert.deepEqual(blobReads, ['blob:https://chat.zalo.me/test-photo']);
@@ -350,10 +393,9 @@ async function testSourceBindingAndErrorLog() {
   assert.deepEqual(batchSteps, ['check:91', 'send:91', 'read:91', 'ocr:91', 'check:93', 'read:91', 'ocr:91', 'send:91']);
   assert.equal(sendAttempts[0][2], 'tail-91');
   const date = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Ho_Chi_Minh', day: '2-digit', month: '2-digit', year: 'numeric'
+    timeZone: 'Asia/Ho_Chi_Minh', day: '2-digit', month: '2-digit', year: '2-digit'
   }).format(new Date()).replaceAll('/', '');
-  assert.equal(sendAttempts[0][1].slice(5, 13), date);
-  assert.match(sendAttempts[0][1].slice(13), /^[A-Z0-9]{4}$/);
+  assert.match(sendAttempts[0][1], new RegExp('^#OCR-' + date + '-NGUYENMANH-[A-Z0-9]{2}$'));
   assert.equal(sendAttempts[1][1], '#OCRERROR{' + sendAttempts[0][1] + '}');
   assert.match(element('batch-status').textContent, /0\/2 chat đã xử lý · 1 chat không có ảnh · 1 chat bỏ qua/);
   assert.match(element('batch-status').textContent, /1 ảnh lỗi/);
@@ -463,6 +505,7 @@ async function testSourceBindingAndErrorLog() {
 
   groupTimeout = false;
   await element('batch').listeners.submit({preventDefault() {}});
+  assert.match(sentMarkers.get('g92'), new RegExp('^#OCR-' + date + '-MINHAN-[A-Z0-9]{2}$'));
   assert.deepEqual(groupUploads, [
     ['photo-group-42', 'Minh An', 'Nhóm kiểm thử'],
     ['photo-group-43', 'Người gửi 43', 'Nhóm kiểm thử']
@@ -525,6 +568,65 @@ async function testSourceBindingAndErrorLog() {
   await element('show-zalo').listeners.click();
   assert.equal((await session.get('scannerSource:3'))['scannerSource:3'].tabId, 8);
   assert.match(element('source').textContent, /kết nối lại/);
+
+  await local.set({queuedScanOrigin: 'https://ocr.example.test', queuedScanToken: 'fixture-token'});
+  context = await mountPanel(true);
+  element('sender').value = 'Minh An';
+  context.photo = {id: 'manual-1', sent: '2026-11-04T11:00'};
+  context.fetch = async (url, options) => {
+    assert.equal(url, 'https://ocr.example.test/api/nhan-anh/capabilities');
+    assert.equal(options.headers.Authorization, 'Bearer fixture-token');
+    return new Response('{"queued_upload":true}');
+  };
+  context.scanQueuedPhotos = async (run, batch) => {
+    assert.ok(run.id);
+    assert.equal(batch.scanBatch, '#OCR-051226-ZALO-AB');
+    assert.equal(batch.closingMarker, batch.scanBatch);
+    assert.equal(batch.photos[0].id, 'manual-1');
+    return {added: 1, failures: 0, day: '2026-11-04', progress: 'Đã tải 1/1'};
+  };
+  vm.runInContext("preview = {photos: [photo], markers: ['old', '#OCR-051226-ZALO-AB']};", context);
+  await element('scan').listeners.click();
+  assert.doesNotMatch(element('status').textContent, /1 ảnh mới vào hàng đợi/);
+  await context.requireScanServer();
+  await element('scan').listeners.click();
+  assert.match(element('status').textContent, /1 ảnh mới vào hàng đợi/);
+  assert.equal(element('results-link').href, 'https://ocr.example.test/nhan-anh?day=2026-11-04');
+  // Another panel can enable the schedule before this panel has seen its storage event.
+  await local.set({autoScan: {sourceTabId: 8}});
+  await element('scan').listeners.click();
+  assert.match(element('status').textContent, /Tắt tự quét trước khi chạy thử/);
+  await local.remove('autoScan');
+  zaloLockAvailable = false;
+  await element('find-markers').listeners.click();
+  assert.match(element('status').textContent, /Zalo đang bận/);
+  await element('scan').listeners.click();
+  assert.match(element('status').textContent, /Zalo đang bận/);
+  zaloLockAvailable = true;
+  let elapsed = 0;
+  let photoReads = 0;
+  context.Date = class extends Date { static now() { return elapsed; } };
+  context.setTimeout = (fn, ms) => { elapsed += ms; fn(); };
+  context.runInZalo = async (_fn, args) => {
+    assert.equal(args[4], 8, 'Pass the saved marker timeout to the Zalo tab');
+    return {photos: ++photoReads === 2 ? [context.photo] : []};
+  };
+  await local.set({markerWaitSeconds: 8, photoWaitSeconds: 1});
+  assert.equal((await context.readCurrentChat('old', 'new')).photos.length, 1);
+  assert.equal(elapsed, 750);
+  context.runInZalo = async () => ({photos: []});
+  await context.readCurrentChat('old', 'new');
+  assert.equal(elapsed, 1750, 'Stop waiting at the configured timeout');
+  await local.set({photoWaitSeconds: 0});
+  await context.readCurrentChat('old', 'new');
+  assert.equal(elapsed, 1750, 'Skip image wait when configured to zero');
+  const listsBeforeInvalidToken = sourceReads.length;
+  context.fetch = async () => new Response('{}', {status: 401});
+  element('category').value = 'current';
+  await element('batch').listeners.submit({preventDefault() {}});
+  assert.match(element('batch-status').textContent, /Mã kết nối máy quét không hợp lệ/);
+  assert.equal(sourceReads.length, listsBeforeInvalidToken, 'Reject invalid credentials before reading Zalo');
+  assert.equal(element('server-controls').inert, true);
 }
 
 async function testChatListSkipsGroupsBeforeCountingLimit() {
@@ -551,6 +653,7 @@ async function testChatListSkipsGroupsBeforeCountingLimit() {
   const filtered = await context.readChatList('Khác', 2, true);
   assert.deepEqual(Array.from(filtered.chats, chat => chat.id), ['12', '14']);
   assert.equal(filtered.skippedGroups, 2);
+  assert.deepEqual(Array.from(filtered.skippedGroupNames), ['g11', 'g13']);
   const unfiltered = await context.readChatList('Khác', 2, false);
   assert.deepEqual(Array.from(unfiltered.chats, chat => chat.id), ['g11', '12']);
   const current = await context.readChatList('current', 1, true);
@@ -564,8 +667,51 @@ async function testChatListSkipsGroupsBeforeCountingLimit() {
       : rows
   });
   context.getComputedStyle = () => ({overflowY: 'auto'});
-  const paged = await context.readChatList('Khác', 3, true);
-  assert.deepEqual(Array.from(paged.chats, chat => chat.id), ['12', '14', '16']);
+  const paged = await context.readChatList('Khác', 4, true);
+  assert.deepEqual(Array.from(paged.chats, chat => chat.id), ['12', '14', '15', '16']);
+}
+
+async function testChatListActuallySwitchesCategory() {
+  let active = 'Ưu tiên', clicks = 0, replaceOnClick = true, list;
+  const tabFor = name => ({
+    textContent: name,
+    getClientRects: () => [1],
+    querySelectorAll: () => [],
+    classList: {contains: () => false},
+    getAttribute: key => key === 'aria-selected' ? String(active === name) : null,
+    click() {
+      clicks++;
+      if (!replaceOnClick) return;
+      active = name;
+      list.isConnected = false;
+      list = makeList();
+    }
+  });
+  const makeList = () => ({
+    isConnected: true, contains: () => false,
+    parentElement: {querySelectorAll: () => ['Ưu tiên', 'Khác'].map(tabFor)},
+    querySelectorAll: () => [{
+      closest: () => ({getAttribute: () => active === 'Khác' ? '202' : '101'}),
+      querySelector: () => ({textContent: active}),
+      getBoundingClientRect: () => ({top: 0})
+    }]
+  });
+  list = makeList();
+  const context = vm.createContext({document: {getElementById: () => list}, setTimeout: fn => fn()});
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../zalo_web_extension/batch.js'), 'utf8'), context);
+  const other = await context.readChatList('Khác', 1, false);
+  assert.equal(other.switched, true);
+  assert.equal(other.chats[0].id, '202');
+  assert.equal(clicks, 1);
+  assert.equal((await context.readChatList('Khác', 1, false)).switched, false);
+  assert.equal(clicks, 1);
+  const priority = await context.readChatList('Ưu tiên', 1, false);
+  assert.equal(priority.switched, true);
+  assert.equal(priority.chats[0].id, '101');
+  replaceOnClick = false;
+  const blocked = await context.readChatList('Khác', 1, false);
+  assert.match(blocked.error, /Chưa chuyển được/);
+  assert.equal(blocked.chats, undefined);
 }
 
 async function testOpenListedChatWaitsForFreshMessagesInReusedContainer() {
@@ -688,6 +834,15 @@ async function testAutomaticMarkersStayInsideChat() {
   const bounded = await context.readChat('', '', '91', {newMarker});
   assert.deepEqual(Array.from(bounded.markers), ['#OCR-000000000008', newMarker]);
   assert.deepEqual(Array.from(bounded.photos, photo => photo.id), [(base + 10000) + '.91.91']);
+  rows.splice(6, 0, marker(6000, '#OCR-000000000008'));
+  rows.push(marker(16000, '#OCR-000000000008'));
+  const repeatedOld = await context.readChat('', '', '91', {newMarker});
+  assert.deepEqual(Array.from(repeatedOld.photos, photo => photo.id), [(base + 10000) + '.91.91']);
+  assert.match((await context.readChat('#OCR-000000000008', newMarker, '91')).error, /đúng một tin nhắn/);
+  rows.pop();
+  const automaticCheck = await context.readChat('', '', '91', {checkPhotos: true, invalid: [newMarker, badMarker]});
+  assert.equal(automaticCheck.baseline, false);
+  assert.equal(automaticCheck.photos[0].id, (base + 10000) + '.91.91');
   rows.splice(0, rows.length, ...photos);
   assert.equal((await context.readChat('', '', '91', {})).baseline, true);
   const firstCheck = await context.readChat('', '', '91', {checkPhotos: true});
@@ -728,6 +883,8 @@ async function testAutomaticMarkersStayInsideChat() {
   assert.equal(group.isGroup, true);
   assert.deepEqual(Array.from(group.photos, photo => photo.senderId), ['42', '43']);
   assert.deepEqual(Array.from(group.photos, photo => photo.senderName), ['Minh An', undefined]);
+  const groupCheck = await context.readChat('', '', 'g92', {checkPhotos: true});
+  assert.equal(groupCheck.photos[0].senderName, 'Minh An');
   assert.deepEqual(Array.from(group.markers), ['#OCR-000000000001']);
 
   rows.splice(0, rows.length, marker(0, 'Tin nhắn không có mốc'));
@@ -740,6 +897,12 @@ async function testAutomaticMarkersStayInsideChat() {
   assert.equal(timedOut.baseline, true);
   assert.equal(timedOut.photos.length, 0);
   assert.match((await context.readChat('', '', 'g92')).error, /Timeout sau 25 giây/);
+  const customStart = elapsed;
+  const custom = await context.readChat('', '', 'g92', {checkPhotos: true}, 4);
+  assert.equal(elapsed - customStart, 4000);
+  assert.equal(custom.markerTimeout, 4);
+  assert.equal(custom.markerTimedOut, true);
+  assert.match((await context.readChat('', '', 'g92', null, 4)).error, /Timeout sau 4 giây/);
 }
 
 async function testViewerDistinguishesMissingLayoutFromOverlay() {
@@ -770,7 +933,7 @@ async function testViewerDistinguishesMissingLayoutFromOverlay() {
 }
 
 async function testMarkerSendChecksChatAndDraft() {
-  const marker = '#OCR-ABCDEF123456';
+  const marker = '#OCR-041226-QUANGNGUYEN-A1';
   let selected = '92', clicks = 0, pastes = 0, directInsertWorks = true, focusWorks = true;
   const messages = [];
   let latestId = 'tail';
@@ -871,18 +1034,337 @@ async function testMarkerSendChecksChatAndDraft() {
   assert.equal(clicks, 5);
 }
 
+async function testLocalReferralFilter() {
+  const local = storageArea();
+  await local.set({queuedScanOrigin: 'https://ocr.example.test', queuedScanToken: 'fixture-token'});
+  const fields = new Map();
+  let reply = () => new Response('{"queued_upload":true}');
+  const context = vm.createContext({
+    chrome: {storage: {local}},
+    document: {addEventListener() {}, getElementById(id) {
+      if (!fields.has(id)) fields.set(id, {addEventListener() {}, setAttribute() {}, dispatchEvent() {}});
+      return fields.get(id);
+    }},
+    URL, URLSearchParams, AbortSignal, Event, location: {search: ''}, fetch: async (url, options) => {
+      assert.equal(url, 'https://ocr.example.test/api/nhan-anh/capabilities');
+      assert.equal(options.headers.Authorization, 'Bearer fixture-token');
+      assert.equal(options.credentials, 'omit');
+      assert.equal(options.redirect, 'error');
+      return reply();
+    }
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../zalo_web_extension/queued_scan.js'), 'utf8'), context);
+  // Settings can resolve while the browser is still fetching popup.js.
+  await vm.runInContext('scanSettingsReady', context);
+  assert.equal(fields.get('scan-server').value, 'https://ocr.example.test');
+  assert.equal(context.queuedScanHeaders().Authorization, 'Bearer fixture-token');
+  assert.equal(context.mightHaveReferral('Mã giới thiệu', 95), true);
+  assert.equal(context.mightHaveReferral('K380', 94), true);
+  assert.equal(context.mightHaveReferral('Văn bản ảnh bị mờ', 45), true);
+  assert.equal(context.mightHaveReferral('Hình ảnh sản phẩm', 95), false);
+  assert.deepEqual(Array.from(context.localReferralCodes(
+    'K380\nThông tin người giới thiệu (nếu có): 090 643 1755\nSố tài khoản 1234567890\nfoo123@mail.test\nhttps://example.test/ZZ123'
+  )), ['0906431755', 'K380']);
+  assert.equal(context.parseScannerAddress(' webavc.vn ').origin, 'https://webavc.vn');
+  assert.equal(context.parseScannerAddress('https://ocr.webavc.vn/').origin, 'https://ocr.webavc.vn');
+  assert.equal(context.parseScannerAddress('127.0.0.1:8765').origin, 'http://127.0.0.1:8765');
+  assert.throws(() => context.parseScannerAddress('http://webavc.vn'));
+  assert.throws(() => context.parseScannerAddress('webavc.vn/api/nhan-anh'));
+  assert.throws(() => context.parseScannerAddress('user:pass@webavc.vn'));
+  await context.requireScanServer();
+  assert.equal(fields.get('server-controls').inert, false);
+  assert.equal(fields.get('enable-auto-scan').disabled, false);
+  reply = () => new Response('{"queued_upload":false}');
+  await assert.rejects(context.requireScanServer(), /chưa hỗ trợ nhận ảnh theo lượt/);
+  assert.equal(fields.get('server-controls').inert, true);
+  reply = () => { throw new Error('offline'); };
+  await assert.rejects(context.requireScanServer(), /Không kết nối được/);
+  assert.equal(fields.get('enable-auto-scan').disabled, true);
+  reply = () => new Response('{"queued_upload":true}');
+  await context.requireScanServer();
+  assert.equal(fields.get('server-controls').inert, false, 'Unlock again after reconnecting');
+  const category = context.document.getElementById('category');
+  category.value = 'current';
+  category.options = [{}];
+  fields.get('scan-mode').value = 'auto';
+  context.showAutoScanState();
+  assert.equal(category.value, 'Ưu tiên');
+  assert.equal(category.options[0].disabled, true);
+  assert.equal(fields.get('scan-schedule').hidden, false);
+  assert.equal(fields.get('auto-scan-controls').hidden, false);
+  assert.equal(fields.get('manual-pane').hidden, true);
+  fields.get('scan-mode').value = 'once';
+  context.updateScanMode();
+  assert.equal(category.options[0].disabled, false);
+  assert.equal(fields.get('scan-once-actions').hidden, false);
+  assert.equal(fields.get('auto-scan-controls').hidden, true);
+  assert.equal(fields.get('repeat-minutes').disabled, true);
+  fields.get('scan-mode').value = 'test';
+  context.showAutoScanState({});
+  assert.equal(fields.get('batch').hidden, true);
+  assert.equal(fields.get('manual-pane').hidden, false);
+  assert.equal(fields.get('manual-pane').inert, true, 'Scheduled scanning and a manual test cannot run together');
+  assert.equal(fields.get('disable-auto-scan').disabled, false);
+  assert.equal(fields.get('auto-scan-controls').hidden, false);
+  assert.equal(fields.get('enable-auto-scan').hidden, true);
+  context.showAutoScanState();
+  assert.equal(fields.get('manual-pane').inert, false);
+  assert.equal(fields.get('disable-auto-scan').disabled, true);
+  fields.get('scan-token').value = 'draft';
+  await assert.rejects(context.requireScanServer(), /dùng cấu hình mới/);
+  assert.equal(fields.get('server-controls').inert, true);
+  context.loadScanSettings({});
+  await assert.rejects(context.requireScanServer(), /Nhập tên miền và mã kết nối/);
+}
+
+async function testNamedMarker() {
+  const context = vm.createContext({
+    Date, Intl, chrome: {storage: {local: storageArea()}},
+    navigator: {locks: {request: async (_name, _options, fn) => fn()}},
+    crypto: {getRandomValues: values => values}
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../zalo_web_extension/batch.js'), 'utf8'), context);
+  const name = '  Quang Nguyễn Đỗ ';
+  const date = new Date('2026-12-04T06:00:00Z');
+  assert.equal(await context.makeScanMarker(name, date), '#OCR-041226-QUANGNGUYENDO-AA');
+  assert.equal(await context.makeScanMarker(name, date), '#OCR-041226-QUANGNGUYENDO-AB');
+}
+
+async function testScheduledRunnerRetriesAndWakesAfterNotification() {
+  const local = storageArea();
+  const session = storageArea();
+  const origin = 'https://ocr.example.test';
+  await local.set({queuedScanOrigin: origin, queuedScanToken: 'fixture', autoScan: {sourceTabId: 7,
+    skipGroups: true, options: {category: 'Ưu tiên', 'repeat-minutes': '1', 'chat-limit': '6', 'repeat-mode': 'normal'}}});
+  const fields = new Map();
+  const alarms = [];
+  const actions = [];
+  let loaded, wake;
+  let now = 100000;
+  let lockAvailable = false;
+  const context = vm.createContext({
+    chrome: {
+      storage: {local, session, onChanged: {addListener() {}}},
+      runtime: {onMessage: {addListener(fn) { wake = fn; }}},
+      alarms: {async create(name, info) { alarms.push([name, info.when]); }}
+    },
+    document: {
+      getElementById(id) {
+        if (!fields.has(id)) fields.set(id, {options: [{}], addEventListener() {}, setAttribute() {}, dispatchEvent() {}});
+        return fields.get(id);
+      },
+      addEventListener(event, fn) { if (event === 'DOMContentLoaded') loaded = fn; }
+    },
+    Date: class extends Date { static now() { return now; } }, AbortSignal, URLSearchParams, Event,
+    ready: Promise.resolve(), location: {search: '?auto=1'}, busy: false,
+    fetch: async () => Response.json({queued_upload: true}),
+    async runScheduledScan() {
+      actions.push('scan');
+      if (!lockAvailable) return false;
+      if (!actions.includes('notice sent')) actions.push('notice sent');
+      return true;
+    }
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../zalo_web_extension/queued_scan.js'), 'utf8'), context);
+  context.document.getElementById('scan-mode').value = 'auto';
+  await loaded();
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  await settle();
+  assert.deepEqual(actions, ['scan']);
+  assert.deepEqual(alarms, [['zalo-scan-due', 160000]], 'Retry the schedule if the Zalo lock was unavailable');
+  wake({type: 'zalo-auto-scan-tick'});
+  await settle();
+  assert.deepEqual(actions, ['scan'], 'Ignore a background wake before the next slot');
+  now = 160000;
+  lockAvailable = true;
+  wake({type: 'zalo-auto-scan-tick'});
+  await settle();
+  assert.deepEqual(actions, ['scan', 'scan', 'notice sent']);
+  assert.deepEqual(alarms.at(-1), ['zalo-scan-due', 220000]);
+  now = 220000;
+  wake({type: 'zalo-auto-scan-tick'});
+  await settle();
+  assert.deepEqual(actions, ['scan', 'scan', 'notice sent', 'scan']);
+}
+
+async function testFullNoticeRequiresRealMentionAndCorrectGroup() {
+  let current = 'g123', menu = true, tagged = false, sent = 0;
+  let blockSuffix = false, pasteWorks = true, pasteCalls = 0, wrapTag = false;
+  const messages = [];
+  const seen = () => [{}];
+  const tag = {textContent: '@All'};
+  const editor = {
+    textContent: '', isContentEditable: true, childNodes: [], getClientRects: seen,
+    focus() { doc.activeElement = this; }, contains() { return false; },
+    querySelectorAll(selector) { return tagged && (!wrapTag || selector === 'span, a') ? [tag] : []; },
+    dispatchEvent(event) {
+      pasteCalls++;
+      if (pasteWorks) this.textContent += event.clipboardData.getData('text/plain');
+    }
+  };
+  const option = {
+    textContent: 'Tất cả', getClientRects: seen, querySelectorAll() { return []; },
+    click() { tagged = true; editor.textContent = '@All'; }
+  };
+  const button = {
+    getClientRects: seen, getAttribute() { return null; },
+    click() {
+      sent++;
+      messages.push({id: 'bb_msg_id_' + sent, textContent: editor.textContent, matches: () => true});
+      editor.textContent = '';
+      tagged = false;
+    }
+  };
+  const chat = {querySelectorAll: () => messages};
+  const doc = {
+    getElementById(id) {
+      return id === 'messageViewScroll' ? chat : {addEventListener() {}, replaceChildren() {}};
+    },
+    addEventListener() {},
+    getSelection: () => ({collapse() {}}),
+    querySelector(selector) {
+      if (selector.includes('conv-item.selected')) {
+        return {closest: () => ({getAttribute: () => current})};
+      }
+      return {querySelectorAll: selector => selector.startsWith('#chat-input') ? [editor] : [],
+              querySelector: () => button};
+    },
+    querySelectorAll: () => menu ? [option] : [],
+    execCommand(command, _ui, value) {
+      if (blockSuffix && command === 'insertText' && value.startsWith(' ngưng ')) return false;
+      if (command === 'delete') {
+        editor.textContent = '';
+        tagged = false;
+      } else editor.textContent += value;
+      return true;
+    }
+  };
+  const context = vm.createContext({
+    document: doc, chrome: {storage: {local: storageArea(), onChanged: {addListener() {}}}},
+    scanSettingsReady: Promise.resolve(), queuedScanOrigin: '', setTimeout: fn => queueMicrotask(fn),
+    DataTransfer: class {
+      setData(_format, value) { this.value = value; }
+      getData() { return this.value; }
+    },
+    ClipboardEvent: class {
+      constructor(_type, options) { Object.assign(this, options); }
+    }
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../zalo_web_extension/full_notice.js'), 'utf8'), context);
+  assert.equal((await context.sendQuickCodeNotice('g123', 'Mục K380')).sent, true);
+  assert.equal(messages[0].textContent, '@All ngưng Mục K380');
+  current = 'g456';
+  assert.ok((await context.sendQuickCodeNotice('g123', 'Mục K380')).blocked);
+  current = 'g123';
+  menu = false;
+  assert.ok((await context.sendQuickCodeNotice('g123', 'Mục K380')).blocked);
+  assert.equal(sent, 1);
+  assert.equal(editor.textContent, '');
+  menu = true;
+  wrapTag = blockSuffix = true;
+  assert.equal((await context.sendQuickCodeNotice('g123', 'mb BO15 80c')).sent, true);
+  assert.equal(messages.at(-1).textContent, '@All ngưng mb BO15 80c');
+  assert.equal(pasteCalls, 1);
+  pasteWorks = false;
+  assert.ok((await context.sendQuickCodeNotice('g123', 'mb BO15 80c')).blocked);
+  assert.equal(editor.textContent, '', 'A failed send attempt must clean up its own mention');
+  assert.equal(sent, 2);
+  editor.textContent = '@All';
+  assert.ok((await context.sendQuickCodeNotice('g123', 'mb BO15 80c')).blocked);
+  assert.equal(editor.textContent, '@All', 'Leave existing drafts untouched');
+}
+
+async function testNoticeGroupsKeepLegacyConfigurationAndDeliverIndependently() {
+  const origin = 'https://ocr.example.test';
+  const local = storageArea();
+  await local.set({fullNoticeGroups: {[origin]: {id: 'g123'}, 'https://other.example.test': {id: 'g111'}}});
+  const elements = new Map();
+  function createElement() {
+    return {listeners: {}, addEventListener(event, fn) { this.listeners[event] = fn; }, setAttribute() {},
+      append(...children) { this.children = children; }, replaceChildren(...children) { this.children = children; }};
+  }
+  function element(id) {
+    if (!elements.has(id)) elements.set(id, createElement());
+    return elements.get(id);
+  }
+  const enabled = [], sent = [], attempted = [], delivered = new Set();
+  let selected = {id: 'g456', name: 'Nhóm dự phòng'};
+  const context = vm.createContext({
+    chrome: {storage: {local, onChanged: {addListener() {}}}, tabs: {async update() {}}},
+    document: {getElementById: element, createElement, addEventListener() {}},
+    navigator: {locks: {request: async (_name, fn) => fn()}},
+    AbortSignal, scanSettingsReady: Promise.resolve(), ready: Promise.resolve(), busy: false,
+    queuedScanOrigin: origin, scanServerConnected: true, queuedScanHeaders: () => ({Authorization: 'Bearer test'}),
+    async requireScanServer() {}, async resolveZaloSource() {}, sourceTabId: 1,
+    readChatList() {}, openListedChat() {}, log() {},
+    async runInZalo(fn, args) {
+      if (fn.name === 'readChatList') return {chats: [selected]};
+      if (fn.name === 'openListedChat') return {opened: true};
+      assert.equal(fn.name, 'sendQuickCodeNotice');
+      sent.push(args[0]);
+      return {sent: true};
+    },
+    async fetch(url, options) {
+      const id = url.split('/').at(-1);
+      assert.equal(options.headers.Authorization, 'Bearer test');
+      if (options.method === 'GET') {
+        attempted.push(id);
+        if (id === 'g456') return Response.json({error: 'Lỗi tạm thời'}, {status: 503});
+        return Response.json({records: delivered.has(id) ? [] : [{id: 'record'}]});
+      }
+      const {action} = JSON.parse(options.body);
+      if (action === 'enable') enabled.push(id);
+      if (action === 'claim') return Response.json({claimed: true, record: 'K380', claim: id + '-claim'});
+      if (action === 'sent') delivered.add(id);
+      return Response.json({ok: true});
+    }
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../zalo_web_extension/full_notice.js'), 'utf8'), context);
+  await context.refreshNoticeGroups();
+  assert.equal(element('full-notice-groups').children[0].children[0].textContent, 'g123');
+  await element('pick-notice-group').listeners.click();
+  await element('save-notice-group').listeners.click();
+  assert.equal(element('full-notice-groups').children[1].children[0].textContent, 'Nhóm dự phòng (g456)');
+  element('full-notice-group').value = 'g456';
+  await element('save-notice-group').listeners.click();
+  assert.match(element('full-notice-status').textContent, /đã có trong danh sách/);
+  element('full-notice-group').value = 'g789';
+  await element('save-notice-group').listeners.click();
+  assert.deepEqual(enabled, ['g456', 'g789']);
+
+  const run = {id: 'test', controller: new AbortController()};
+  await assert.rejects(context.deliverQuickCodeNotices(run), /Nhóm dự phòng: Lỗi tạm thời/);
+  assert.deepEqual(attempted, ['g123', 'g456', 'g789']);
+  assert.deepEqual(sent, ['g123', 'g789']);
+  await context.removeNoticeGroups(origin, 'g456');
+  await context.deliverQuickCodeNotices(run);
+  assert.deepEqual(attempted.slice(-2), ['g123', 'g789']);
+  assert.deepEqual(sent, ['g123', 'g789'], 'Already delivered notices must not be sent again');
+  await context.removeNoticeGroups(origin);
+  const {fullNoticeGroups} = await local.get('fullNoticeGroups');
+  assert.deepEqual(fullNoticeGroups, {'https://other.example.test': {id: 'g111'}});
+  assert.equal(element('full-notice-empty').hidden, false);
+}
+
 (async () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '../zalo_web_extension/manifest.json')));
   assert.equal(manifest.action.default_popup, undefined);
   assert.equal(manifest.background.service_worker, 'background.js');
   assert.equal(manifest.side_panel.default_path, 'popup.html');
   await testSidePanelActionKeepsSource();
+  await testStoppingScheduleWhileRunnerOpensClosesRunner();
   await testSourceBindingAndErrorLog();
   await testChatListSkipsGroupsBeforeCountingLimit();
+  await testChatListActuallySwitchesCategory();
   await testOpenListedChatWaitsForFreshMessagesInReusedContainer();
   await testAutomaticMarkersStayInsideChat();
   await testViewerDistinguishesMissingLayoutFromOverlay();
   await testMarkerSendChecksChatAndDraft();
+  await testLocalReferralFilter();
+  await testNamedMarker();
+  await testScheduledRunnerRetriesAndWakesAfterNotification();
+  await testFullNoticeRequiresRealMentionAndCorrectGroup();
+  await testNoticeGroupsKeepLegacyConfigurationAndDeliverIndependently();
   console.log('Side panel, OCR, batch order, marker bounds, safe sending and retry passed.');
 })().catch(error => {
   console.error(error);

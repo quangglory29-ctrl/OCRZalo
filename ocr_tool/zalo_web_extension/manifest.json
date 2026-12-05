@@ -1,9 +1,13 @@
 {
   "manifest_version": 3,
   "name": "Quét ảnh Zalo giữa hai mốc",
-  "version": "0.7.18",
+  "version": "0.7.30",
   "minimum_chrome_version": "116",
-  "permissions": ["activeTab", "scripting", "storage", "sidePanel"],
+  "permissions": ["activeTab", "scripting", "storage", "sidePanel", "alarms"],
+  "optional_host_permissions": ["https://*/*"],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';"
+  },
   "host_permissions": [
     "http://127.0.0.1/*",
     "https://*.zadn.vn/*",

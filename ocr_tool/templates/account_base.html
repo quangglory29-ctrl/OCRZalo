@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}QuickCode và OCR{% endblock %}</title>
+<style>
+body{font:16px system-ui,sans-serif;background:#f4f6fa;color:#182435;margin:0}
+main{max-width:960px;margin:32px auto;padding:0 16px}
+nav{display:flex;flex-wrap:wrap;gap:14px;margin-bottom:24px}
+a{color:#075985} section{background:white;border:1px solid #d8e0eb;border-radius:12px;padding:20px;margin-bottom:16px;overflow:auto}
+label{display:block;margin:8px 0} input,button{font:inherit;padding:8px;border:1px solid #9caec1;border-radius:6px}
+button{background:#075985;color:white;cursor:pointer} table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:9px;border-bottom:1px solid #e1e7ee} .error{color:#a11111}
+code{overflow-wrap:anywhere}
+</style>
+<main>
+{% if g.auth_user %}
+<nav aria-label="Điều hướng">
+  <a href="/">QuickCode</a><a href="/nhan-anh">Tra mã OCR</a><a href="/admin/anh">Ảnh đã lưu</a>
+  {% if g.auth_user.role == 'admin' %}<a href="/bot">Điều khiển bot</a><a href="/admin/tai-khoan">Tài khoản</a>
+    <a href="/admin/nhat-ky">Nhật ký</a><a href="/admin/tich-hop">Tích hợp</a>{% endif %}
+  <a href="/dang-xuat">Đăng xuất</a>
+</nav>
+{% endif %}
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% block body %}{% endblock %}
+</main>
+</html>

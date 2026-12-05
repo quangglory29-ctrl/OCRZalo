@@ -5,44 +5,80 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Số liệu OCR Zalo</title>
   <style>
+    :root { --bg:#f1f5f9; --card:#fff; --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --brand:#0d9488; --brand-d:#0f766e; --brand-soft:#ccfbf1; --warn:#d97706; --warn-soft:#fef3c7; --nav:#0f172a; }
     * { box-sizing: border-box; }
-    body { margin: 0; background: #eef4f7; color: #14283b; font: 15px/1.5 system-ui, sans-serif; }
-    header { background: #102a40; color: white; border-bottom: 4px solid #17a19a; padding: 16px 0; }
-    .wrap { width: min(1040px, calc(100% - 32px)); margin: auto; }
-    main { padding: 24px 0 40px; }
-    h1, h2 { margin: 0 0 10px; line-height: 1.25; }
-    h2 { font-size: 20px; }
+    html { scroll-behavior: smooth; scroll-padding-top: 72px; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.55 "Segoe UI", system-ui, -apple-system, sans-serif; }
+    header { position: sticky; top: 0; z-index: 20; background: var(--nav); color: #fff; box-shadow: 0 2px 12px rgba(15,23,42,.25); }
+    .wrap { width: min(1120px, calc(100% - 32px)); margin: auto; }
+    header .wrap { padding: 10px 0; }
+    .top-links { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    header a { color: #cbd5e1; text-decoration: none; font-weight: 600; font-size: 14px; padding: 7px 14px; border-radius: 999px; transition: background .15s, color .15s; }
+    header a:hover { background: rgba(255,255,255,.12); color: #fff; }
+    header a:first-child { background: rgba(255,255,255,.08); margin-right: 8px; }
+    main { padding: 24px 0 48px; }
+    h1 { margin: 0 0 4px; font-size: 26px; line-height: 1.25; letter-spacing: -.01em; }
+    h2 { margin: 26px 0 10px; font-size: 17px; line-height: 1.3; display: flex; align-items: center; gap: 8px; }
+    h2::before { content: ""; width: 4px; height: 18px; border-radius: 2px; background: var(--brand); }
+    section > h2:first-child { margin-top: 0; }
     p { margin: 8px 0; }
-    section { background: white; border: 1px solid #dbe4ec; border-radius: 12px; padding: 18px; margin-bottom: 16px; }
-    .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }
-    label { display: grid; gap: 4px; }
-    input, button { font: inherit; padding: 7px 10px; border-radius: 6px; border: 1px solid #a6b8c6; }
-    button { background: #075e65; color: white; border-color: #075e65; cursor: pointer; }
+    section { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 22px 24px; margin-bottom: 18px; box-shadow: 0 1px 3px rgba(15,23,42,.05); }
+    .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 14px; }
+    label { display: grid; gap: 5px; font-size: 13px; font-weight: 600; color: var(--muted); }
+    input, button { font: inherit; padding: 8px 12px; border-radius: 10px; border: 1px solid #cbd5e1; background: #fff; color: var(--ink); }
+    input { min-width: 0; max-width: 100%; transition: border-color .15s, box-shadow .15s; }
+    input:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px rgba(13,148,136,.2); }
+    button { background: var(--brand); color: #fff; border-color: var(--brand); font-weight: 600; cursor: pointer; transition: background .15s, transform .05s; }
+    button:hover { background: var(--brand-d); }
+    button:active { transform: translateY(1px); }
     button:disabled { opacity: .55; cursor: default; }
-    a { color: #075e65; font-weight: 650; }
-    header a { color: #dcfffb; }
-    .actions { display: flex; gap: 14px; align-items: end; flex-wrap: wrap; margin: 12px 0; }
-    .top-links { display: flex; gap: 18px; flex-wrap: wrap; }
+    a { color: var(--brand-d); font-weight: 600; text-underline-offset: 3px; }
+    .actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 12px 0; }
+    [hidden] { display: none !important; }
+    .actions label { display: flex; align-items: center; gap: 8px; }
+    .actions label strong { color: var(--ink); white-space: nowrap; }
+    #scanLogSearchInput, #historyCodeInput { width: min(340px, 100%) !important; }
+    .btn-warn { display: inline-flex; align-items: center; padding: 8px 14px; background: var(--warn-soft); color: #92400e; border: 1px solid #fcd34d; border-radius: 10px; text-decoration: none; font-weight: 600; font-size: 14px; }
+    .btn-warn:hover { background: #fde68a; }
     .sync-retry { margin-top: 5px; }
-    .sync-retry button { font-size: 13px; padding: 3px 7px; }
+    .sync-retry button { font-size: 12px; padding: 3px 9px; border-radius: 8px; }
     .matches { margin: 0; padding-left: 18px; }
     .subtle { font-size: 13px; overflow-wrap: anywhere; }
-    summary { cursor: pointer; }
-    input { min-width: 0; max-width: 100%; }
-    .table-scroll { overflow: auto; }
+    summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
+    summary:hover { color: var(--brand-d); }
+    details[open] > summary { margin-bottom: 8px; }
+    .table-scroll { overflow: auto; border: 1px solid var(--line); border-radius: 12px; margin-top: 8px; }
     table { width: 100%; border-collapse: collapse; }
-    th, td { padding: 9px 8px; text-align: left; border-bottom: 1px solid #dbe4ec; }
-    th { background: #eff5f8; white-space: nowrap; }
-    .muted { color: #52677b; }
+    th, td { padding: 11px 14px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { background: #f8fafc; white-space: nowrap; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); position: sticky; top: 0; }
+    tbody tr:last-child td { border-bottom: 0; }
+    tbody tr:hover { background: #f8fafc; }
+    td > a:first-child { display: inline-block; background: var(--brand-soft); color: var(--brand-d); padding: 2px 10px; border-radius: 999px; font-weight: 700; font-family: Consolas, monospace; text-decoration: none; }
+    code { background: #f1f5f9; padding: 2px 6px; border-radius: 6px; font-size: 12.5px; }
+    details details { margin-top: 4px; }
+    .muted { color: var(--muted); }
+    .empty { text-align: center; padding: 22px 12px; border: 1px dashed #cbd5e1; border-radius: 12px; background: #f8fafc; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 14px 0 4px; }
+    .stat { background: linear-gradient(135deg, #f0fdfa, #fff); border: 1px solid #99f6e4; border-radius: 12px; padding: 12px 16px; }
+    .stat b { display: block; font-size: 26px; line-height: 1.2; color: var(--brand-d); }
+    .stat span { font-size: 12.5px; color: var(--muted); }
     #results { overflow-wrap: anywhere; }
+    @media (max-width: 640px) { section { padding: 16px; } h1 { font-size: 22px; } th, td { padding: 9px 10px; } }
   </style>
 </head>
 <body>
   <header><nav class="wrap top-links" aria-label="Điều hướng">
-    <a href="{{ home }}">‹ Trang OCR</a>
+    <a href="{{ quickcode_url if read_only else home }}">{{ '‹ QuickCode' if read_only else '‹ Trang OCR' }}</a>
     <a href="#comparison">Đối chiếu mã</a>
+    <a href="#scan-progress">Tiến độ xử lý</a>
+    {% if caution_available %}<a href="{{ url_for('.caution', day=day) }}">Caution</a>{% endif %}
     <a href="#history-title">Nhật ký ảnh</a>
-    <a href="#intake-title">Thêm ảnh</a>
+    {% if not read_only %}<a href="#intake-title">Thêm ảnh</a>{% endif %}
+    {% if authenticated %}<a href="{{ url_for('logout') }}">Đăng xuất</a>{% endif %}
+    {% if authenticated %}<a href="{{ url_for('.admin_photos') }}">Ảnh đã lưu</a>{% endif %}
+    {% if authenticated and not read_only %}
+    <a href="{{ url_for('.admin_audit') }}">Nhật ký admin</a>
+    <a href="{{ url_for('integrations') }}">Tích hợp</a>{% endif %}
   </nav></header>
   <main class="wrap">
     {% macro manual_upload() %}
@@ -73,19 +109,46 @@
         <label>Ngày gửi <input name="day" type="date" value="{{ day }}" max="{{ today }}" required></label>
         <button>Xem ngày</button>
       </form>
+      <div class="stats">
+        <div class="stat"><b>{{ comparison|length }}</b><span>Mã khác nhau trong ngày</span></div>
+        <div class="stat"><b>{{ image_count }}</b><span>Ảnh có mã</span></div>
+      </div>
+      <h2 id="scan-progress">Tiến độ xử lý ảnh</h2>
+      <form method="get" action="{{ url_for('.index', _anchor='scan-progress') }}" class="actions">
+        <input type="hidden" name="day" value="{{ day }}">
+        {% if code %}<input type="hidden" name="code" value="{{ code }}">{% endif %}
+        {% set active_batch = selected_batch or (batches[0].batch if batches else '') %}
+        <label>Mốc lượt quét
+          <input id="progress-batch" name="batch" list="recent-batches" value="{{ active_batch }}" maxlength="55" required placeholder="#OCR-…">
+        </label>
+        <datalist id="recent-batches">
+          {% for batch in batches %}<option value="{{ batch.batch }}">{{ batch.updated[:16]|replace('T', ' ') }}</option>{% endfor %}
+        </datalist>
+        <button>Xem lượt</button>
+      </form>
+      <p id="scan-progress-status" class="muted" role="status" data-batch="{{ active_batch }}">{{ 'Đang tải tiến độ…' if active_batch else 'Chọn mốc #OCR để xem ảnh đã lọc, gửi và kết quả đọc mã.' }}</p>
+      <div id="scan-progress-table" class="table-scroll" hidden>
+        <table>
+          <thead><tr><th>Ảnh</th><th>Người gửi</th><th>Trạng thái</th><th>Mã ứng viên</th><th>Mã lưu</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <nav class="actions" id="progress-pages" aria-label="Trang ảnh trong lượt quét" hidden>
+        <button type="button" id="progress-prev">‹ Trang trước</button>
+        <span id="progress-page"></span>
+        <button type="button" id="progress-next">Trang sau ›</button>
+      </nav>
       <h2 id="scan-log">Nhật ký mã đọc được</h2>
-      <form method="get" action="{{ url_for('.index', _anchor='scan-log') }}" class="actions" style="margin-bottom:12px;gap:10px;align-items:center">
+      <form method="get" action="{{ url_for('.index', _anchor='scan-log') }}" class="actions">
         <input name="day" type="hidden" value="{{ day }}">
-        <label style="display:flex;align-items:center;gap:6px">
+        <label>
           <strong>Tìm kiếm:</strong>
-          <input id="scanLogSearchInput" name="code" value="{{ code }}" maxlength="50" placeholder="Nhập mã hoặc người gửi (vd: M127, Khải)..." style="width:310px">
+          <input id="scanLogSearchInput" name="code" value="{{ code }}" maxlength="50" placeholder="Nhập mã hoặc người gửi (vd: M127, Khải)...">
         </label>
         <button type="submit">Tìm</button>
         {% if code %}
-          <a href="{{ url_for('.index', day=day, _anchor='scan-log') }}" style="font-size:14px">Bỏ lọc</a>
-          <span class="muted" style="font-size:13px">(Đang lọc theo: <strong>{{ code }}</strong>)</span>
-        {% else %}
-          <span id="scanLogMatchCount" class="muted" style="font-size:13px"></span>
+          <a href="{{ url_for('.index', day=day, _anchor='scan-log') }}">Bỏ lọc</a>
+          <span class="muted">(Đang lọc theo: <strong>{{ code }}</strong>)</span>
         {% endif %}
       </form>
       {% if scan_log %}
@@ -96,12 +159,12 @@
               {% for item, sync_status, can_retry in scan_log %}
                 <tr>
                   <td>{{ item.sent_at[11:16] }}</td>
-                  <td><a href="{{ url_for('.evidence', photo_id=item.id) }}" target="_blank" rel="noopener">{{ item.code }}</a></td>
-                  <td>{% if item.ocr_marker %}<code>{{ item.ocr_marker }}</code>{% else %}—{% endif %}</td>
+                  <td>{% if not item.has_image %}<strong>{{ item.code }}</strong>{% else %}<a href="{{ url_for('.evidence', photo_id=item.id) }}" target="_blank" rel="noopener">{{ item.code }}</a>{% endif %}</td>
+                  <td>{% if item.batch %}<a href="{{ url_for('.index', day=day, code=code, batch=item.batch, _anchor='scan-progress') }}"><code>{{ item.ocr_marker or item.batch }}</code></a>{% elif item.ocr_marker %}<code>{{ item.ocr_marker }}</code>{% else %}—{% endif %}</td>
                   <td>{{ item.sender }}</td>
                   <td>{{ item.group_name or '—' }}</td>
                   <td>{{ sync_status }}
-                    {% if can_retry %}
+                    {% if can_retry and not read_only %}
                       <form class="sync-retry" method="post" action="{{ url_for('.retry_quickcode', photo_id=item.id) }}">
                         <button>Thử đồng bộ</button>
                       </form>
@@ -112,43 +175,15 @@
             </tbody>
           </table>
         </div>
-        <script>
-        (function() {
-          const input = document.getElementById('scanLogSearchInput');
-          const countSpan = document.getElementById('scanLogMatchCount');
-          const table = document.querySelector('#scan-log ~ form ~ .table-scroll table, #scan-log ~ .table-scroll table');
-          if (!input || !table) return;
-          const rows = Array.from(table.querySelectorAll('tbody tr'));
-          function filterRows() {
-            const q = input.value.trim().toLowerCase().replace(/\s+/g, ' ');
-            if (!q) {
-              rows.forEach(tr => tr.style.display = '');
-              if (countSpan) countSpan.textContent = '';
-              return;
-            }
-            let visible = 0;
-            rows.forEach(tr => {
-              const codeCell = tr.children[1];
-              const senderCell = tr.children[3];
-              const codeText = (codeCell ? codeCell.textContent : '').toLowerCase();
-              const senderText = (senderCell ? senderCell.textContent : '').toLowerCase().replace(/\u00a0/g, ' ');
-              const match = codeText.includes(q) || senderText.includes(q);
-              tr.style.display = match ? '' : 'none';
-              if (match) visible++;
-            });
-            if (countSpan) {
-              countSpan.textContent = '(Khớp ' + visible + '/' + rows.length + ' bản ghi)';
-            }
-          }
-          input.addEventListener('input', filterRows);
-        })();
-        </script>
-        <nav class="actions" aria-label="Trang nhật ký mã">
-          {% if log_page > 1 %}<a href="{{ url_for('.index', day=day, code=code, log_page=log_page-1, _anchor='scan-log') }}">‹ Trước</a>{% endif %}
-          {% if more_log %}<a href="{{ url_for('.index', day=day, code=code, log_page=log_page+1, _anchor='scan-log') }}">Sau ›</a>{% endif %}
-        </nav>
       {% else %}
-        <p class="muted">{% if code %}Không tìm thấy ảnh nào khớp với mã <strong>{{ code }}</strong> trong ngày này.{% else %}Chưa có ảnh đọc được mã trong ngày này.{% endif %}</p>
+        <p class="muted empty">{% if code %}Không tìm thấy ảnh nào khớp với mã <strong>{{ code }}</strong> trong ngày này.{% else %}Chưa có ảnh đọc được mã trong ngày này.{% endif %}</p>
+      {% endif %}
+      {% if log_page > 1 or more_log %}
+      <nav class="actions" aria-label="Trang nhật ký mã">
+        {% if log_page > 1 %}<a href="{{ url_for('.index', day=day, code=code, page=page, batch=selected_batch, log_page=log_page-1, _anchor='scan-log') }}">‹ Trang trước</a>{% endif %}
+        <span>Trang {{ log_page }}</span>
+        {% if more_log %}<a href="{{ url_for('.index', day=day, code=code, page=page, batch=selected_batch, log_page=log_page+1, _anchor='scan-log') }}">Trang sau ›</a>{% endif %}
+      </nav>
       {% endif %}
       <h2>Đối chiếu với QuickCode</h2>
       <p class="muted">OCR đếm ảnh theo ngày gửi đang chọn. QuickCode hiển thị số đã dùng và hạn mức hiện tại của từng mục.</p>
@@ -176,24 +211,22 @@
           </table>
         </div>
       {% else %}
-        <p class="muted">Chưa có ảnh có mã trong ngày này.</p>
+        <p class="muted empty">Chưa có ảnh có mã trong ngày này.</p>
       {% endif %}
     </section>
     <section aria-labelledby="history-title">
       <h2 id="history-title">Nhật ký ảnh đã lưu</h2>
-      <form method="get" action="{{ url_for('.index', _anchor='history-title') }}" class="actions" style="align-items:center;gap:10px;flex-wrap:wrap">
+      <form method="get" action="{{ url_for('.index', _anchor='history-title') }}" class="actions">
         <input name="day" type="hidden" value="{{ day }}">
-        <label style="display:flex;align-items:center;gap:6px">
+        <label>
           <strong>Lọc theo mã:</strong>
-          <input id="historyCodeInput" name="code" value="{{ code }}" maxlength="50" placeholder="Nhập mã hoặc 'Chưa tìm thấy mã'..." style="width:280px">
+          <input id="historyCodeInput" name="code" value="{{ code }}" maxlength="50" placeholder="Nhập mã hoặc 'Chưa tìm thấy mã'...">
         </label>
         <button type="submit">Lọc</button>
-        <a href="{{ url_for('.index', day=day, code='Chưa tìm thấy mã', _anchor='history-title') }}" style="display:inline-block;padding:6px 12px;background:#c25e00;color:white;border-radius:6px;text-decoration:none;font-weight:600;font-size:14px">⚠️ Chưa tìm thấy mã</a>
+        <a class="btn-warn" href="{{ url_for('.index', day=day, code='Chưa tìm thấy mã', _anchor='history-title') }}">⚠️ Chưa tìm thấy mã</a>
         {% if code %}
-          <a href="{{ url_for('.index', day=day, _anchor='history-title') }}" style="font-size:14px">Bỏ lọc</a>
-          <span class="muted" style="font-size:13px">(Đang lọc: <strong>{{ code }}</strong>)</span>
-        {% else %}
-          <span id="historyMatchCount" class="muted" style="font-size:13px"></span>
+          <a href="{{ url_for('.index', day=day, _anchor='history-title') }}">Bỏ lọc</a>
+          <span class="muted">(Đang lọc: <strong>{{ code }}</strong>)</span>
         {% endif %}
       </form>
       {% if photos %}
@@ -209,67 +242,122 @@
                   <td>{{ photo.conversation }}</td>
                   <td>{{ photo.sent_at[11:16] }}</td>
                   <td>
-                    <a href="{{ url_for('.evidence', photo_id=photo.id) }}" target="_blank" rel="noopener">Mở ảnh #{{ photo.id }}</a>
-                    {% if photo.zalo_photo_id %}
+                    {% if photo.has_image %}<a href="{{ url_for('.evidence', photo_id=photo.id) }}" target="_blank" rel="noopener">Mở ảnh #{{ photo.id }}</a>
+                    {% else %}<span class="muted">Ảnh đã xóa</span>{% endif %}
+                    {% if not read_only and photo.zalo_photo_id %}
                       <details class="muted subtle"><summary>ID Zalo</summary>
                         Người gửi {{ photo.zalo_sender_id }}<br>Tin nhắn {{ photo.zalo_photo_id }}
                       </details>
                     {% endif %}
-                    <details>
+                    {% if not read_only %}<details>
                       <summary>Sửa mã</summary>
                       <form action="{{ url_for('.correct_code', photo_id=photo.id) }}" method="post">
                         <label>Mã trên ảnh <input name="code" value="{{ photo.code or '' }}" minlength="4" maxlength="20" pattern="[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*" aria-describedby="code-help-{{ photo.id }}"></label>
                         <p id="code-help-{{ photo.id }}" class="muted">Để trống nếu ảnh không có mã.</p>
                         <button>Lưu mã</button>
                       </form>
-                    </details>
+                    </details>{% endif %}
                   </td>
                 </tr>
               {% endfor %}
             </tbody>
           </table>
         </div>
-        <script>
-        (function() {
-          const input = document.getElementById('historyCodeInput');
-          const countSpan = document.getElementById('historyMatchCount');
-          const table = document.querySelector('#history-title ~ form ~ .table-scroll table, #history-title ~ .table-scroll table');
-          if (!input || !table) return;
-          const rows = Array.from(table.querySelectorAll('tbody tr'));
-          function filterHistoryRows() {
-            const q = input.value.trim().toLowerCase().replace(/\s+/g, ' ');
-            if (!q) {
-              rows.forEach(tr => tr.style.display = '');
-              if (countSpan) countSpan.textContent = '';
-              return;
-            }
-            let visible = 0;
-            rows.forEach(tr => {
-              const codeCell = tr.children[0];
-              const senderCell = tr.children[2];
-              const codeText = (codeCell ? codeCell.textContent : '').toLowerCase();
-              const senderText = (senderCell ? senderCell.textContent : '').toLowerCase().replace(/\u00a0/g, ' ');
-              const match = codeText.includes(q) || senderText.includes(q);
-              tr.style.display = match ? '' : 'none';
-              if (match) visible++;
-            });
-            if (countSpan) {
-              countSpan.textContent = '(Khớp ' + visible + '/' + rows.length + ' bản ghi)';
-            }
-          }
-          input.addEventListener('input', filterHistoryRows);
-        })();
-        </script>
       {% else %}
-        <p class="muted">Chưa có ảnh phù hợp.</p>
+        <p class="muted empty">Chưa có ảnh phù hợp.</p>
       {% endif %}
+      {% if page > 1 or more %}
       <nav class="actions" aria-label="Trang lịch sử">
-        {% if page > 1 %}<a href="{{ url_for('.index', day=day, code=code, page=page-1) }}">‹ Trang trước</a>{% endif %}
-        {% if more %}<a href="{{ url_for('.index', day=day, code=code, page=page+1) }}">Trang sau ›</a>{% endif %}
+        {% if page > 1 %}<a href="{{ url_for('.index', day=day, code=code, batch=selected_batch, log_page=log_page, page=page-1, _anchor='history-title') }}">‹ Trang trước</a>{% endif %}
+        <span>Trang {{ page }}</span>
+        {% if more %}<a href="{{ url_for('.index', day=day, code=code, batch=selected_batch, log_page=log_page, page=page+1, _anchor='history-title') }}">Trang sau ›</a>{% endif %}
       </nav>
+      {% endif %}
     </section>
-    {{ manual_upload() }}
+    {% if not read_only %}{{ manual_upload() }}{% endif %}
   </main>
+  <script>
+    (() => {
+      const status = document.getElementById('scan-progress-status');
+      const batch = status.dataset.batch;
+      if (!batch) return;
+      const table = document.getElementById('scan-progress-table');
+      const body = table.querySelector('tbody');
+      const pager = document.getElementById('progress-pages');
+      const prev = document.getElementById('progress-prev');
+      const next = document.getElementById('progress-next');
+      const label = document.getElementById('progress-page');
+      let page = 1;
+      const phases = {filtering: 'Đang lọc trên máy khách', uploading: 'Đang gửi ảnh lên máy chủ',
+        submitted: 'Đã kết thúc gửi ảnh', interrupted: 'Lượt gửi bị gián đoạn hoặc có ảnh lỗi'};
+      const states = {queued: 'Chờ AI đọc', syncing: 'Chờ đối chiếu QuickCode', counted: 'Đã cộng QuickCode',
+        unmatched: 'Không có mã khớp QuickCode', no_code: 'Chưa tìm thấy mã', needs_review: 'Cần kiểm tra', failed: 'Xử lý lỗi'};
+      let pending = false;
+      let previous;
+      async function refresh() {
+        if (pending || document.hidden) return;
+        pending = true;
+        try {
+          const response = await fetch('/api/scan-batches/' + encodeURIComponent(batch) + '/progress?page=' + page, {
+            cache: 'no-store', signal: AbortSignal.timeout(8000)
+          });
+          if (!response.ok) throw new Error('Không đọc được tiến độ lượt quét. Kiểm tra mốc và đăng nhập lại nếu phiên đã hết hạn.');
+          const data = await response.json();
+          const snapshot = JSON.stringify(data);
+          if (snapshot === previous) return;
+          const {progress, photos, totals, more} = data;
+          const running = totals.running;
+          const waiting = totals.queued - running;
+          const messages = progress ? [phases[progress.phase], 'OCR đã kiểm tra ' + progress.filtered + '/' + progress.total + ' ảnh',
+            'Chọn gửi ' + progress.selected + '/' + progress.total + ' ảnh'] : [];
+          if (progress || totals.received) messages.push('Máy chủ đã nhận ' + totals.received + ' ảnh');
+          if (running) messages.push('AI đang đọc ' + running + ' ảnh');
+          if (waiting) messages.push(waiting + ' ảnh chờ AI đọc');
+          status.textContent = messages.join(' · ') || 'Chưa có dữ liệu cho lượt này.';
+          body.replaceChildren(...photos.map(photo => {
+            const row = document.createElement('tr');
+            const evidence = row.insertCell();
+            if (photo.image_url) {
+              const link = document.createElement('a');
+              link.href = photo.image_url;
+              link.target = '_blank';
+              link.rel = 'noopener';
+              link.textContent = 'Mở ảnh #' + photo.id;
+              evidence.append(link);
+            } else evidence.textContent = 'Ảnh #' + photo.id;
+            row.insertCell().textContent = photo.sender;
+            const stage = photo.state === 'queued' && photo.event === 'gemini_requested' ? 'AI đang đọc' : states[photo.state];
+            row.insertCell().textContent = [stage, photo.error].filter(Boolean).join(' · ');
+            row.insertCell().textContent = photo.result === null ? '—' : photo.result || 'Không có mã';
+            row.insertCell().textContent = photo.resolved_codes?.join(', ') || photo.code || '—';
+            return row;
+          }));
+          table.hidden = !photos.length;
+          pager.hidden = page === 1 && !more;
+          label.textContent = 'Trang ' + page;
+          prev.disabled = page === 1;
+          next.disabled = !more;
+          previous = snapshot;
+        } catch (error) {
+          previous = undefined;
+          status.textContent = error.message;
+        } finally {
+          pending = false;
+        }
+      }
+      function turnPage(direction) {
+        if (pending || (direction < 0 ? prev.disabled : next.disabled)) return;
+        page += direction;
+        previous = undefined;
+        void refresh();
+      }
+      prev.addEventListener('click', () => turnPage(-1));
+      next.addEventListener('click', () => turnPage(1));
+      void refresh();
+      setInterval(refresh, 5000);
+    })();
+  </script>
+  {% if not read_only %}
   <script>
     const form = document.getElementById('intake-form');
     const images = document.getElementById('images');
@@ -320,5 +408,6 @@
       }
     });
   </script>
+  {% endif %}
 </body>
 </html>

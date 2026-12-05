@@ -1,0 +1,39 @@
+{% extends "account_base.html" %}
+{% block title %}Caution · OCR Zalo{% endblock %}
+{% block body %}
+<h1>Caution · Kết quả cần chú ý</h1>
+<section>
+  <form method="get">
+    <label>Ngày gửi trên Zalo <input type="date" name="day" value="{{ day }}" max="{{ today }}" required></label>
+    <button>Xem kết quả</button>
+  </form>
+</section>
+{% set states = {'queued':'Chờ đọc', 'syncing':'Chờ cộng QuickCode', 'counted':'Đã cộng QuickCode', 'unmatched':'Không khớp', 'no_code':'Không có mã', 'needs_review':'Cần kiểm tra', 'failed':'Lỗi'} %}
+{% for case in cases %}
+<section>
+  <h2>Ảnh #{{ case.id }} · {{ case.conversation }}</h2>
+  <p>{{ case.sender }} · {{ case.sent_at[:16]|replace('T', ' ') }} · {{ states.get(case.state, case.state) }}</p>
+  <p><a href="{{ url_for('.index', day=day, batch=case.batch, _anchor='scan-progress') }}">{{ case.batch }}</a>
+    {% if case.has_image %} · <a href="{{ url_for('.evidence', photo_id=case.id) }}" target="_blank" rel="noopener">Mở ảnh</a>{% endif %}</p>
+  <p><strong>{{ case.flags|join(' · ') }}</strong></p>
+  {% if case.codes %}<p>Mã đối chiếu QuickCode <code>{{ case.codes|join(', ') }}</code></p>{% endif %}
+  <table>
+    <thead><tr><th>Nguồn đọc</th><th>Mã ứng viên</th><th>Đối chiếu</th></tr></thead>
+    <tbody>{% for source in case.sources %}
+      <tr><td>{{ source.name }}</td><td><code>{{ source.codes|join(', ') or '—' }}</code></td>
+        <td>{% if source.error %}{{ source.error }}
+          {% elif source.matched %}<code>{{ source.matched }}</code> · {{ 'Khớp mềm' if source.mode == 'soft' else 'Khớp chính xác' }}
+          {% elif source.candidates %}Nhiều mã khớp · <code>{{ source.candidates|join(', ') }}</code>
+          {% elif source.codes %}Không khớp QuickCode{% else %}Không thấy mã{% endif %}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+</section>
+{% else %}
+<p>Chưa có kết quả cần chú ý trong ngày này.</p>
+{% endfor %}
+{% if page > 1 or more %}<nav aria-label="Trang Caution">
+  {% if page > 1 %}<a href="{{ url_for('.caution', day=day, page=page-1) }}">‹ Trang trước</a>{% endif %}
+  <span>Trang {{ page }}</span>
+  {% if more %}<a href="{{ url_for('.caution', day=day, page=page+1) }}">Trang sau ›</a>{% endif %}
+</nav>{% endif %}
+{% endblock %}

@@ -7,8 +7,9 @@ from pathlib import Path
 import re
 from threading import Lock, Thread
 from time import time_ns
+from uuid import uuid4
 
-from flask import Flask, jsonify, request, send_file
+from flask import Flask, abort, flash, g, jsonify, redirect, render_template, request, send_file, url_for
 from werkzeug.serving import WSGIRequestHandler, make_server
 
 from zalo_batches import load_records, write_records
@@ -17,6 +18,8 @@ from zalo_batches import load_records, write_records
 QUICKCODE_DIR = Path(__file__).resolve().parent.parent
 QUICKCODE_ADDRESS = "http://127.0.0.1:8765"
 OCR_KEYS = "ocr_counted"
+REF_OWNER = "qc_owner"
+NOTICE_CYCLE = "notice_cycle"
 REFERRAL_CODE_FORMAT = re.compile(r"(?=.{4,20}$)[A-Z0-9]+(?:-[A-Z0-9]+)*")
 CODE_TOKEN = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
 NAME_METADATA = re.compile(r"(?:[0-9]+[CK]|T[0-9]{1,2})", re.IGNORECASE)
@@ -44,6 +47,37 @@ def snapshot(rows):
         return sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
     return {"refs": rows, "revision": digest(rows), "edit_revision": digest(manual_rows)}
+
+
+def preserve_notice_cycle(row, previous):
+    cycle = previous.get(NOTICE_CYCLE, 0)
+    if type(cycle) is not int or cycle < 0:
+        cycle = 0
+    if previous and previous["used"] >= previous["limit"] and row["used"] < row["limit"]:
+        cycle += 1
+    if cycle:
+        row[NOTICE_CYCLE] = cycle
+    else:
+        row.pop(NOTICE_CYCLE, None)
+
+
+def owned_ref(fields):
+    if not isinstance(fields, dict):
+        raise ValueError("Mỗi mục trong JSON phải là một bản ghi QuickCode.")
+    name, code = fields.get("name"), fields.get("lastCode", "")
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 300:
+        raise ValueError("Tên mục cần từ 1 đến 300 ký tự.")
+    if not isinstance(code, str) or (code.strip() and not REFERRAL_CODE_FORMAT.fullmatch(code.strip().upper())):
+        raise ValueError("Mã cần từ 4 đến 20 ký tự, gồm chữ, số hoặc dấu gạch nối.")
+    values = {}
+    for field, minimum in (("limit", 1), ("used", 0)):
+        raw = fields.get(field, 0 if field == "used" else None)
+        if isinstance(raw, str) and re.fullmatch(r"[0-9]{1,9}", raw):
+            raw = int(raw)
+        if type(raw) not in (int, float) or not minimum <= raw <= 999_999_999 or int(raw) != raw:
+            raise ValueError("Giới hạn cần là số nguyên dương và số lượt đã dùng không được âm.")
+        values[field] = int(raw)
+    return {"name": name.strip(), "lastCode": code.strip().upper(), **values}
 
 
 class QuickCodeStore:
@@ -77,6 +111,7 @@ class QuickCodeStore:
     def import_rows(self, rows, replace_revision=None):
         validate_rows(rows)
         with self.lock:
+            current_by_id = {}
             if self.path.exists():
                 if not replace_revision:
                     raise FileExistsError("QuickCode.json đã tồn tại. Làm mới rồi xác nhận thay dữ liệu.")
@@ -85,6 +120,9 @@ class QuickCodeStore:
                     raise FileExistsError("Dữ liệu đã thay đổi. Làm mới rồi thử nhập lại.")
                 backup = self.path.with_name(f"{self.path.stem}.backup-{time_ns()}.json")
                 write_records(backup, current)
+                current_by_id = {row["id"]: row for row in current}
+            for row in rows:
+                preserve_notice_cycle(row, current_by_id.get(row["id"], {}))
             write_records(self.path, rows)
             return snapshot(rows)
 
@@ -101,11 +139,59 @@ class QuickCodeStore:
                 # Bù các lượt OCR đã phát sinh từ lúc trang đọc đến lúc người dùng lưu.
                 visible_count = len(row.pop(OCR_KEYS, []))
                 current_keys = current_by_id.get(row["id"], {}).get(OCR_KEYS, [])
+                owner = current_by_id.get(row["id"], {}).get(REF_OWNER)
+                if owner:
+                    row[REF_OWNER] = owner
                 row["used"] += len(current_keys) - visible_count
                 if current_keys:
                     row[OCR_KEYS] = current_keys
+                preserve_notice_cycle(row, current_by_id.get(row["id"], {}))
             write_records(self.path, rows)
             return snapshot(rows), True
+
+    def append_owned(self, owner, items):
+        records = [owned_ref(item) for item in items]
+        with self.lock:
+            rows = self.read() if self.path.exists() else []
+            names = {" ".join(row["name"].casefold().split()) for row in rows}
+            codes = set(reverse_referral_index(rows))
+            added = 0
+            for record in records:
+                name = " ".join(record["name"].casefold().split())
+                record_codes = set(reverse_referral_index([record]))
+                if name in names or codes & record_codes:
+                    continue
+                rows.append({"id": uuid4().hex, REF_OWNER: owner, **record})
+                names.add(name)
+                codes.update(record_codes)
+                added += 1
+            if added:
+                write_records(self.path, rows)
+        return added, len(records) - added
+
+    def change_owned(self, owner, record_id, fields=None):
+        with self.lock:
+            rows = self.read() if self.path.exists() else []
+            record = next((row for row in rows if row.get("id") == record_id and row.get(REF_OWNER) == owner), None)
+            if record is None:
+                raise LookupError("Bạn chỉ được sửa hoặc xóa mục QuickCode của mình.")
+            if record.get("locked"):
+                raise LookupError("Mục này đang bị khóa.")
+            if fields is None:
+                rows.remove(record)
+            else:
+                updated = owned_ref(fields)
+                others = [row for row in rows if row is not record]
+                name = " ".join(updated["name"].casefold().split())
+                if any(" ".join(row["name"].casefold().split()) == name for row in others) or (
+                    reverse_referral_index([updated]).keys() & reverse_referral_index(others).keys()
+                ):
+                    raise ValueError("Tên hoặc mã này đã có trong QuickCode.")
+                updated.pop("used")
+                previous = record.copy()
+                record.update(updated)
+                preserve_notice_cycle(record, previous)
+            write_records(self.path, rows)
 
     def count_referral(self, code, chat_id, message_id, photo_index, *, reverse=False):
         key = json.dumps([chat_id, message_id, photo_index], separators=(",", ":"))
@@ -129,6 +215,28 @@ class QuickCodeStore:
             if matches:
                 write_records(self.path, rows)
             return matches
+
+    def count_photo_codes(self, codes, photo_id):
+        key = web_photo_counter_key(photo_id)
+        with self.lock:
+            rows = self.read()
+            index = reverse_referral_index(rows)
+            confirmed = set()
+            changed = False
+            for code in codes:
+                matches = index.get(code, [])
+                if len(matches) != 1:
+                    continue
+                row = matches[0]
+                keys = row.setdefault(OCR_KEYS, [])
+                if key not in keys:
+                    keys.append(key)
+                    row["used"] += 1
+                    changed = True
+                confirmed.add(code)
+            if changed:
+                write_records(self.path, rows)
+            return confirmed
 
 
 def reverse_referral_index(rows):
@@ -235,16 +343,98 @@ def quickcode_app(store):
     app = Flask(__name__)
     app.config.update(MAX_CONTENT_LENGTH=8 * 1024 * 1024, TRUSTED_HOSTS=["127.0.0.1"])
 
+    def can_write_quickcode():
+        if request.headers.get("Origin") == app.config.get("QUICKCODE_UI_ORIGIN", QUICKCODE_ADDRESS):
+            return True
+        return (app.config.get("AUTH_ACCOUNTS_ENABLED") and app.extensions["valid_account_csrf"](
+            request.headers.get("X-CSRF-Token", "")))
+
     @app.get("/")
     def index():
+        if app.config.get("AUTH_ACCOUNTS_ENABLED"):
+            body = (QUICKCODE_DIR / "QuickCode.html").read_text(encoding="utf-8")
+            navigation = ('<nav style="padding:12px;display:flex;flex-wrap:wrap;gap:14px">'
+                          '<a href="/nhan-anh">Tra mã OCR</a><a href="/admin/anh">Ảnh đã lưu</a>')
+            token = app.jinja_env.globals["csrf_token"]()
+            attrs = f'data-quickcode-shared="1" data-quickcode-csrf="{token}"'
+            if g.auth_user["role"] == "admin":
+                navigation += ('<a href="/bot">Điều khiển bot</a><a href="/admin/tai-khoan">Tài khoản</a>'
+                               '<a href="/admin/nhat-ky">Nhật ký</a>'
+                               '<a href="/admin/tich-hop">Tích hợp</a>')
+            navigation += '<a href="/dang-xuat">Đăng xuất</a></nav>'
+            return body.replace("<body>", f"<body {attrs}>" + navigation, 1)
         return send_file(QUICKCODE_DIR / "QuickCode.html", max_age=0)
+
+    @app.get("/api/quickcode/cua-toi")
+    def owned_quickcode_view():
+        if not app.config.get("AUTH_ACCOUNTS_ENABLED"):
+            abort(404)
+        try:
+            rows = store.read()
+        except FileNotFoundError:
+            rows = []
+        except (OSError, ValueError):
+            return jsonify(error="Chưa đọc được QuickCode."), 503
+        fields = ("id", "name", "lastCode", "used", "limit", "locked", "stopped")
+        refs = [{**{key: row.get(key) for key in fields},
+                 "canEdit": row.get(REF_OWNER) == g.auth_user["username"]} for row in rows]
+        return jsonify(snapshot(refs))
+
+    @app.post("/quickcode/muc")
+    def manage_owned_quickcode():
+        if not app.config.get("AUTH_ACCOUNTS_ENABLED"):
+            abort(404)
+        app.extensions["check_account_csrf"]()
+        owner = g.auth_user["username"]
+        action = request.form.get("action")
+        message = ""
+        try:
+            if action == "add":
+                added, _ = store.append_owned(owner, [request.form.to_dict()])
+                if not added:
+                    raise ValueError("Tên hoặc mã này đã có trong QuickCode.")
+                message = "Đã thêm mục QuickCode."
+            elif action == "import":
+                upload = request.files.get("json_file")
+                if not upload or not upload.filename:
+                    raise ValueError("Hãy chọn file QuickCode JSON.")
+                content = upload.read(2 * 1024 * 1024 + 1)
+                if len(content) > 2 * 1024 * 1024:
+                    raise ValueError("File JSON tối đa 2 MiB.")
+                try:
+                    rows = json.loads(content.decode("utf-8-sig"))
+                except (UnicodeError, ValueError, RecursionError):
+                    raise ValueError("File JSON không hợp lệ. Dùng file QuickCode có dung lượng dưới 2 MiB.") from None
+                if not isinstance(rows, list) or not 1 <= len(rows) <= 1000:
+                    raise ValueError("File cần chứa từ 1 đến 1.000 mục QuickCode, tối đa 2 MiB.")
+                added, skipped = store.append_owned(owner, rows)
+                message = f"Đã nhập {added} mục, bỏ qua {skipped} mục trùng tên hoặc mã."
+            elif action in {"edit", "delete"}:
+                store.change_owned(owner, request.form.get("id", ""), request.form.to_dict() if action == "edit" else None)
+                message = "Đã lưu thay đổi." if action == "edit" else "Đã xóa mục QuickCode."
+            else:
+                abort(400)
+        except LookupError as error:
+            if request.accept_mimetypes.best == "application/json":
+                return jsonify(error=str(error)), 403
+            abort(403, str(error))
+        except (OSError, ValueError) as error:
+            message = str(error) if isinstance(error, ValueError) else "Chưa lưu được QuickCode."
+            if request.accept_mimetypes.best == "application/json":
+                return jsonify(error=message), 400
+            flash(message, "error")
+        else:
+            if request.accept_mimetypes.best == "application/json":
+                return jsonify(message=message)
+            flash(message)
+        return redirect(url_for("index"), code=303)
 
     @app.route("/api/quickcode/settings", methods=["GET", "PUT"])
     def settings():
         try:
             if request.method == "PUT":
-                if request.headers.get("Origin") != QUICKCODE_ADDRESS:
-                    return jsonify(error="Hãy chỉnh từ trang QuickCode cục bộ."), 403
+                if not can_write_quickcode():
+                    return jsonify(error="Hãy mở lại trang QuickCode trước khi lưu."), 403
                 body = request.get_json(silent=True)
                 if not isinstance(body, dict) or type(body.get("strict_matching")) is not bool:
                     return jsonify(error="Chế độ so khớp không hợp lệ."), 400
@@ -259,8 +449,8 @@ def quickcode_app(store):
             if request.method == "GET":
                 result, status = store.view(), 200
             else:
-                if request.headers.get("Origin") != QUICKCODE_ADDRESS:
-                    return jsonify(error="Hãy chỉnh sửa từ trang QuickCode cục bộ."), 403
+                if not can_write_quickcode():
+                    return jsonify(error="Hãy mở lại trang QuickCode trước khi lưu."), 403
                 body = request.get_json()
                 if not isinstance(body, dict):
                     raise ValueError("Dữ liệu lưu QuickCode không hợp lệ.")
@@ -278,7 +468,9 @@ def quickcode_app(store):
     @app.post("/api/quickcode/dem-anh", defaults={"reverse": False})
     @app.post("/api/quickcode/dem-anh-doc-nguoc", defaults={"reverse": True})
     def count_web_photo(reverse):
-        if request.headers.get("Origin") not in (QUICKCODE_ADDRESS, "http://127.0.0.1:5000"):
+        if request.headers.get("Origin") not in (
+            app.config.get("QUICKCODE_UI_ORIGIN", QUICKCODE_ADDRESS), "http://127.0.0.1:5000"
+        ):
             return jsonify(error="Yêu cầu phải đến từ trang OCR cục bộ."), 403
         body = request.get_json(silent=True)
         if not isinstance(body, dict):

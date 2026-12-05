@@ -2,8 +2,9 @@
 
 from base64 import b64encode
 import json
+import re
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from quickcode_sync import REFERRAL_CODE_FORMAT
 
@@ -11,6 +12,17 @@ from quickcode_sync import REFERRAL_CODE_FORMAT
 MODEL = "gemini-3.1-flash-lite"
 ENDPOINT = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
 MAX_IMAGE_BYTES = 14 * 1024 * 1024  # Leave room for Base64 and JSON in the 20 MB request.
+GEMINI_URL = re.compile(
+    r"https://generativelanguage\.googleapis\.com/v1(?:beta)?/models/[A-Za-z0-9][A-Za-z0-9._-]{0,99}:generateContent"
+)
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+urlopen = build_opener(NoRedirect()).open
 
 
 class GeminiReadError(RuntimeError):
@@ -19,12 +31,16 @@ class GeminiReadError(RuntimeError):
         self.status = status
 
 
-def read_codes(image, mime, api_key, *, reverse=False):
+def read_codes(image, mime, api_key, *, reverse=False, endpoint=ENDPOINT):
+    if not GEMINI_URL.fullmatch(endpoint):
+        raise GeminiReadError("URL Gemini không hợp lệ.", 503)
     if len(image) > MAX_IMAGE_BYTES:
         raise GeminiReadError("Ảnh vượt 14 MiB. Hãy giảm dung lượng rồi thử lại.", 413)
     target = (
-        "Chép các mã hoặc số điện thoại có thể là mã giới thiệu, kể cả khi không có nhãn. "
-        "Chỉ lấy giá trị đứng riêng, bỏ qua phần nằm trong email, URL và số tài khoản."
+        "Đọc toàn bộ các vùng của ảnh, kể cả các mục ở cuối màn hình. "
+        "Chép từng mã hoặc số điện thoại có thể là mã giới thiệu, kể cả khi không có nhãn. "
+        "Nếu có nhiều mã thì trả tất cả mã nhìn thấy, không tự chọn mã chính. "
+        "Bỏ qua email, URL và các số ghi rõ là số tài khoản."
         if reverse else
         "Chỉ chép giá trị được xác định rõ là mã giới thiệu, mã sale hoặc số điện thoại người giới thiệu. "
         "Nếu có nhiều giá trị và không xác định được mã chính, trả mảng rỗng."
@@ -48,11 +64,12 @@ def read_codes(image, mime, api_key, *, reverse=False):
                 }},
                 "required": ["codes"],
             },
-            "thinkingConfig": {"thinkingLevel": "MINIMAL"},
             "maxOutputTokens": 512 if reverse else 128,
         },
     }
-    request = Request(ENDPOINT, data=json.dumps(payload).encode("utf-8"), headers={
+    if endpoint == ENDPOINT:
+        payload["generationConfig"]["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
+    request = Request(endpoint, data=json.dumps(payload).encode("utf-8"), headers={
         "Content-Type": "application/json",
         "x-goog-api-key": api_key,
     })

@@ -10,27 +10,45 @@ async function readChatList(category, limit, skipGroups, runId) {
       const id = row?.closest('[anim-data-id]')?.getAttribute('anim-data-id');
       const name = row?.querySelector('.conv-item-title__name')?.textContent.trim();
       if (!id || !name) throw new Error('Hãy mở cuộc trò chuyện muốn quét trên Zalo Web.');
-      if (skipGroups && id.startsWith('g')) return {chats: [], skippedGroups: 1};
+      if (skipGroups && id.startsWith('g')) return {chats: [], skippedGroups: 1, skippedGroupNames: [name]};
       return {chats: [{id, name}]};
     }
-    let categoryTab;
-    for (let section = list.parentElement; section && section !== document.body; section = section.parentElement) {
-      const candidates = [...section.querySelectorAll('.tab-main .tab-item')]
-        .filter(tab => !list.contains(tab) && tab.getClientRects().length)
-        .filter(tab => [...tab.querySelectorAll('div-b14')].some(label => label.textContent.trim() === category));
-      if (candidates.length === 1) {
-        categoryTab = candidates[0];
+    const labelMatches = value => (value || '').normalize('NFC').replace(/\s+/g, ' ').trim() === category;
+    const findCategoryTab = chatList => {
+      for (let section = chatList?.parentElement; section && section !== document.body; section = section.parentElement) {
+        const candidates = [...section.querySelectorAll(
+          '.tab-main .tab-item, [role="tablist"] [role="tab"], .tab-main > button'
+        )].filter(tab => !chatList.contains(tab) && tab.getClientRects().length &&
+          (labelMatches(tab.textContent) || labelMatches(tab.getAttribute?.('aria-label')) ||
+            [...tab.querySelectorAll('div-b14, span, [aria-label]')].some(label =>
+              labelMatches(label.textContent) || labelMatches(label.getAttribute?.('aria-label')))));
+        if (candidates.length === 1) return candidates[0];
+        if (candidates.length > 1) return null;
+      }
+      return null;
+    };
+    const isSelected = tab => Boolean(tab && (
+      tab.getAttribute?.('aria-selected') === 'true' || tab.getAttribute?.('data-state') === 'active' ||
+      ['selected', 'active', 'is-active'].some(state => tab.classList.contains(state))
+    ));
+    const categoryTab = findCategoryTab(list);
+    if (!categoryTab) throw new Error('Không xác định được mục ' + category + ' trên Zalo Web.');
+    const switched = !isSelected(categoryTab);
+    if (switched) categoryTab.click();
+
+    let activeList;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      if (runId && globalThis.zaloOcrCancelledRun === runId) throw new Error('Đã dừng khẩn cấp.');
+      const candidate = getList();
+      if (candidate?.isConnected && isSelected(findCategoryTab(candidate))) {
+        activeList = candidate;
         break;
       }
-      if (candidates.length > 1) break;
+      await wait(150);
     }
-    if (!categoryTab) throw new Error('Không xác định được mục ' + category + ' trên Zalo Web.');
-    if (!categoryTab.classList.contains('selected')) categoryTab.click();
-    await wait(650);
-
-    const activeList = getList();
-    if (!categoryTab.classList.contains('selected')) throw new Error('Chưa chuyển được sang mục ' + category + '.');
-    if (!activeList) throw new Error('Zalo chưa tải danh sách của mục ' + category + '.');
+    if (!activeList) throw new Error('Chưa chuyển được sang mục ' + category + '.');
+    if (switched) await wait(350);
+    activeList = getList();
     const scrollNodes = [];
     for (let node = activeList; node && node !== document.body; node = node.parentElement) {
       if (node.clientHeight > 0 && /auto|scroll|overlay/.test(getComputedStyle(node).overflowY)) {
@@ -41,26 +59,25 @@ async function readChatList(category, limit, skipGroups, runId) {
     if (scroll) scroll.scrollTop = 0;
     await wait(350);
     const chats = new Map();
-    const groups = new Set();
-    const rowId = row => row.closest('[anim-data-id]').getAttribute('anim-data-id');
+    const groups = new Map();
+    const rowId = row => row.closest('[anim-data-id]')?.getAttribute('anim-data-id');
     let stagnant = 0;
     for (let page = 0; page < limit + 4; page++) {
       if (runId && globalThis.zaloOcrCancelledRun === runId) throw new Error('Đã dừng khẩn cấp.');
-      if (!activeList.isConnected || !categoryTab.classList.contains('selected')) {
+      if (!activeList?.isConnected || !isSelected(findCategoryTab(activeList))) {
         throw new Error('Danh sách chat đã đổi. Hãy thử lại.');
       }
       const offset = scroll?.scrollTop || 0;
       const countBefore = chats.size;
-      const rows = [...activeList.querySelectorAll('[anim-data-id] .conv-item')];
+      const rows = [...activeList.querySelectorAll('[anim-data-id] .conv-item, .conv-item[anim-data-id]')];
       rows.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
-      // Ignore chats that move above the last row already collected while the list scrolls.
-      const lastCollected = rows.findLastIndex(row => chats.has(rowId(row)));
-      for (const row of rows.slice(lastCollected + 1)) {
+      // Pinned rows can stay visible after scrolling, even below a newly revealed row.
+      for (const row of rows) {
         const id = rowId(row);
         const name = row.querySelector('.conv-item-title__name')?.textContent.trim();
         if (!/^(?:g)?\d+$/.test(id) || !name || chats.has(id)) continue;
         if (skipGroups && id.startsWith('g')) {
-          groups.add(id);
+          groups.set(id, name);
           continue;
         }
         chats.set(id, {id, name, offset});
@@ -73,7 +90,8 @@ async function readChatList(category, limit, skipGroups, runId) {
       scroll.scrollTop = offset + Math.max(1, Math.floor(scroll.clientHeight * 0.75));
       await wait(350);
     }
-    return {chats: [...chats.values()], skippedGroups: groups.size};
+    return {chats: [...chats.values()], skippedGroups: groups.size, skippedGroupNames: [...groups.values()],
+      selectedCategory: category, switched};
   } catch (error) {
     return {error: error.message};
   }
@@ -85,9 +103,9 @@ async function openListedChat(target, runId) {
     const getList = () => document.getElementById('conversationList');
     const list = getList();
     if (!list) throw new Error('Danh sách chat không còn mở.');
-    const rowForTarget = () => [...(getList()?.querySelectorAll('[anim-data-id] .conv-item') || [])].find(row =>
-      row.closest('[anim-data-id]').getAttribute('anim-data-id') === target.id);
-    if (!rowForTarget()) {
+    const rowForTarget = () => [...(getList()?.querySelectorAll('[anim-data-id] .conv-item, .conv-item[anim-data-id]') || [])]
+      .find(row => row.closest('[anim-data-id]')?.getAttribute('anim-data-id') === target.id);
+    if (!rowForTarget() && Number.isFinite(target.offset)) {
       for (let node = list; node && node !== document.body; node = node.parentElement) {
         if (node.scrollHeight > node.clientHeight + 1 &&
             /auto|scroll|overlay/.test(getComputedStyle(node).overflowY)) {
@@ -96,20 +114,20 @@ async function openListedChat(target, runId) {
         }
       }
       await wait(350);
-      if (!rowForTarget()) {
-        // Sending a marker moves that chat to the top and can shift later rows.
-        for (let node = list; node && node !== document.body; node = node.parentElement) {
-          if (node.scrollHeight <= node.clientHeight + 1 ||
-              !/auto|scroll|overlay/.test(getComputedStyle(node).overflowY)) continue;
-          for (let page = 0; page < 100 && !rowForTarget(); page++) {
-            if (runId && globalThis.zaloOcrCancelledRun === runId) return {error: 'Đã dừng khẩn cấp.'};
-            const previousOffset = node.scrollTop;
-            node.scrollTop = page === 0 ? 0 : previousOffset + Math.max(1, node.clientHeight * 0.75);
-            await wait(200);
-            if (page > 0 && node.scrollTop === previousOffset) break;
-          }
-          break;
+    }
+    if (!rowForTarget()) {
+      // Sending a marker moves that chat to the top and can shift later rows.
+      for (let node = list; node && node !== document.body; node = node.parentElement) {
+        if (node.scrollHeight <= node.clientHeight + 1 ||
+            !/auto|scroll|overlay/.test(getComputedStyle(node).overflowY)) continue;
+        for (let page = 0; page < 100 && !rowForTarget(); page++) {
+          if (runId && globalThis.zaloOcrCancelledRun === runId) return {error: 'Đã dừng khẩn cấp.'};
+          const previousOffset = node.scrollTop;
+          node.scrollTop = page === 0 ? 0 : previousOffset + Math.max(1, node.clientHeight * 0.75);
+          await wait(200);
+          if (page > 0 && node.scrollTop === previousOffset) break;
         }
+        break;
       }
     }
     const row = rowForTarget();
@@ -167,7 +185,8 @@ async function sendScanMarker(chatId, marker, tailId, reuseDraft = false, runId)
   });
   const visible = element => element?.getClientRects().length > 0;
   if (cancelled()) return {blocked: 'Đã dừng khẩn cấp.'};
-  if (!/^g?\d+$/.test(chatId) || !/^(?:#OCR-[A-Z0-9]{12}|#OCRERROR\{#OCR-[A-Z0-9]{12}\})$/.test(marker)) {
+  const markerBody = marker.match(/^#OCRERROR\{([^{}]+)\}$/)?.[1] || marker;
+  if (!/^g?\d+$/.test(chatId) || !/^#OCR-(?:[A-Z0-9]{12}|[0-9]{6}-[A-Z0-9]{1,40}-[A-Z0-9]{2})$/.test(markerBody)) {
     return {blocked: 'ID chat hoặc mã mốc không hợp lệ.'};
   }
   if (!isTarget()) {
@@ -249,19 +268,32 @@ async function sendScanMarker(chatId, marker, tailId, reuseDraft = false, runId)
   return {uncertain: 'Chưa xác nhận Zalo đã gửi mốc ' + marker + '. Kiểm tra chat rồi chạy lại.'};
 }
 
-function makeScanMarker() {
+async function makeScanMarker(displayName, now = new Date()) {
   const date = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Ho_Chi_Minh', day: '2-digit', month: '2-digit', year: 'numeric'
-  }).format(new Date()).replaceAll('/', '');
+    timeZone: 'Asia/Ho_Chi_Minh', day: '2-digit', month: '2-digit', year: '2-digit'
+  }).format(now).replaceAll('/', '');
+  const name = displayName.trim().normalize('NFD').replace(/\p{M}/gu, '')
+    .replace(/[Đđ]/g, 'D').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 40) || 'ZALO';
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-  let suffix = '';
-  while (suffix.length < 4) {
-    for (const byte of crypto.getRandomValues(new Uint8Array(4))) {
-      if (byte < 252) suffix += alphabet[byte % alphabet.length];
-      if (suffix.length === 4) break;
+  const prefix = '#OCR-' + date + '-' + name + '-';
+  const storageKey = 'zaloMarkerSuffixes';
+  return navigator.locks.request('zalo-ocr-marker', {}, async () => {
+    const saved = (await chrome.storage.local.get(storageKey))[storageKey];
+    const names = saved?.date === date ? saved.names : {};
+    const used = new Set(Object.hasOwn(names, name) ? names[name] : []);
+    const count = alphabet.length ** 2;
+    if (used.size >= count) throw new Error('Đã hết mã mốc hai ký tự cho tên này hôm nay.');
+    const random = crypto.getRandomValues(new Uint16Array(1));
+    const offset = random[0] % count;
+    for (let step = 0; step < count; step++) {
+      const index = (offset + step) % count;
+      const suffix = alphabet[Math.floor(index / alphabet.length)] + alphabet[index % alphabet.length];
+      if (used.has(suffix)) continue;
+      used.add(suffix);
+      await chrome.storage.local.set({[storageKey]: {date, names: {...names, [name]: [...used]}}});
+      return prefix + suffix;
     }
-  }
-  return '#OCR-' + date + suffix;
+  });
 }
 
 function setupBatchScanner() {
@@ -276,19 +308,50 @@ function setupBatchScanner() {
   const repeatModeInput = document.getElementById('repeat-mode');
   const repeatMinutesInput = document.getElementById('repeat-minutes');
   const runRepeat = document.getElementById('run-repeat');
+  const checkCategory = document.getElementById('check-zalo-category');
   function updateBatchScope() {
     const currentOnly = categoryInput.value === 'current';
     document.getElementById('chat-limit-field').hidden = currentOnly;
     limitInput.disabled = currentOnly;
     runRepeat.disabled = currentOnly;
+    if (checkCategory) checkCategory.disabled = currentOnly;
   }
   categoryInput.addEventListener('change', updateBatchScope);
   batchForm.addEventListener('reset', () => queueMicrotask(updateBatchScope));
   updateBatchScope();
+  checkCategory?.addEventListener('click', async () => {
+    await ready;
+    if (busy || categoryInput.value === 'current') return;
+    const category = categoryInput.value;
+    await navigator.locks.request('zalo-ocr-batch', {ifAvailable: true}, async lock => {
+      if (!lock || busy) return;
+      busy = true;
+      checkCategory.disabled = true;
+      try {
+        const source = await resolveZaloSource();
+        await chrome.tabs.update(source.id, {active: true});
+        const result = await runInZalo(readChatList, [category, 1, false]);
+        batchStatus.textContent = result.switched ? 'Đã chuyển sang mục ' + category + ' trên Zalo.'
+          : 'Zalo đang ở đúng mục ' + category + '.';
+      } catch (error) {
+        batchStatus.textContent = error.message;
+      } finally {
+        busy = false;
+        updateBatchScope();
+      }
+    });
+  });
   const markerInput = document.getElementById('generated-marker');
   document.getElementById('new-marker').addEventListener('click', async () => {
     if (busy) return;
-    markerInput.value = makeScanMarker();
+    try {
+      await resolveZaloSource();
+      const {chats} = await runInZalo(readChatList, ['current', 1, false]);
+      markerInput.value = await makeScanMarker(chats[0].name);
+    } catch (error) {
+      batchStatus.textContent = error.message;
+      return;
+    }
     document.getElementById('generated-field').hidden = false;
     try {
       await navigator.clipboard.writeText(markerInput.value);
@@ -302,6 +365,7 @@ function setupBatchScanner() {
     if (!activeSession || stopRequested) return;
     stopRequested = true;
     activeSession.controller.abort();
+    if (typeof scheduledRunner !== 'undefined' && scheduledRunner) void disableAutoScan();
     stopBatch.disabled = true;
     if (!activeRun) {
       batchStatus.textContent += '\nĐã dừng chạy liên tục.';
@@ -317,16 +381,20 @@ function setupBatchScanner() {
       }).catch(() => {});
     }
   });
-  batchForm.addEventListener('submit', async event => {
+  batchForm.addEventListener('submit', event => {
     event.preventDefault();
+    return runScan(event.submitter);
+  });
+  async function runScan(submitter, scheduled = false) {
     await ready;
     if (busy) return;
     const category = categoryInput.value;
     const currentOnly = category === 'current';
     const limit = currentOnly ? 1 : limitInput.valueAsNumber;
     const skipGroups = skipGroupsInput.checked;
-    const repeat = event.submitter === runRepeat;
-    const reverse = event.submitter === runReverse || (repeat && repeatModeInput.value === 'reverse');
+    const repeat = submitter === runRepeat;
+    if (!repeat && typeof scanMode !== 'undefined' && (scanMode.value === 'auto' || autoScanEnabled)) return;
+    const reverse = submitter === runReverse || (repeat && repeatModeInput.value === 'reverse');
     const reverseLookup = reverse ? reverseMatchingInput.value : '';
     const minutes = repeatMinutesInput.valueAsNumber;
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) return;
@@ -334,12 +402,16 @@ function setupBatchScanner() {
       batchStatus.textContent = 'Chọn mục Ưu tiên hoặc Khác và nhập số phút từ 1 đến 1440.';
       return;
     }
-    await navigator.locks.request('zalo-ocr-batch', {ifAvailable: true}, async lock => {
+    return navigator.locks.request('zalo-ocr-batch', {ifAvailable: true}, async lock => {
       if (!lock) {
         batchStatus.textContent = 'Một cửa sổ khác đang quét Zalo.';
         return;
       }
       if (busy) return;
+      if (!repeat && typeof scanMode !== 'undefined' && (await chrome.storage.local.get('autoScan')).autoScan) {
+        batchStatus.textContent = 'Tắt tự quét trước khi chạy một lượt riêng.';
+        return;
+      }
       busy = true;
       stopRequested = false;
       const session = {controller: new AbortController(), source: null};
@@ -347,12 +419,14 @@ function setupBatchScanner() {
       const controls = [...form.querySelectorAll('input, select'), ...batchForm.querySelectorAll('input, select'),
         check, findMarkers, runBatch, runReverse, runRepeat, clearDraft];
       controls.forEach(control => { control.disabled = true; });
+      if (typeof scanMode !== 'undefined') scanMode.disabled = true;
       stopBatch.disabled = false;
+      stopBatch.hidden = false;
       if (repeat) stopBatch.textContent = 'Dừng chạy liên tục';
       try {
         do {
           await scanListedChats({category, currentOnly, limit, skipGroups, reverseLookup}, session);
-          if (!repeat || stopRequested) break;
+          if (!repeat || stopRequested || scheduled) break;
           const waiting = 'Chờ ' + minutes + ' phút trước lượt quét tiếp theo.';
           batchStatus.textContent += '\n' + waiting;
           log(waiting);
@@ -363,12 +437,19 @@ function setupBatchScanner() {
         activeSession = null;
         controls.forEach(control => { control.disabled = false; });
         updateBatchScope();
+        if (typeof scanMode !== 'undefined' && scanMode.value) {
+          scanMode.disabled = scheduledRunner;
+          updateScanMode();
+        }
         stopBatch.disabled = true;
+        stopBatch.hidden = true;
         stopBatch.textContent = 'Dừng khẩn cấp';
         saveState();
       }
+      return true;
     });
-  });
+  }
+  return () => runScan(runRepeat, true);
 
   function waitForNextScan(delay, signal) {
     if (signal.aborted) return Promise.resolve();
@@ -385,6 +466,7 @@ function setupBatchScanner() {
 
   async function scanListedChats({category, currentOnly, limit, skipGroups, reverseLookup}, session) {
     const run = {id: crypto.randomUUID(), controller: session.controller};
+    const queued = typeof requireScanServer === 'function';
     activeRun = run;
     clearPreview();
     const totals = {added: 0, duplicates: 0, failures: 0, blank: 0};
@@ -392,6 +474,11 @@ function setupBatchScanner() {
     let ocrReady = false;
     batchStatus.className = '';
     try {
+      if (queued) {
+        await requireScanServer();
+        if (stopRequested) return;
+        ocrReady = true;
+      }
       if (reverseLookup) {
         log('Đọc ngược · So khớp ' + (reverseLookup === 'soft' ? 'mềm' : 'cứng') + ' với QuickCode.');
       }
@@ -401,7 +488,7 @@ function setupBatchScanner() {
       session.source ??= await resolveZaloSource();
       if (stopRequested) return;
       await chrome.tabs.update(session.source.id, {active: true});
-      const {chats, skippedGroups = 0} = await runInZalo(readChatList, [category, limit, skipGroups, run.id]);
+      const {chats, skippedGroups = 0, skippedGroupNames = []} = await runInZalo(readChatList, [category, limit, skipGroups, run.id]);
       found = chats.length;
       groups = skippedGroups;
       if (!found && !groups) throw new Error('Không tìm thấy chat nào trong mục ' + category + '.');
@@ -409,15 +496,16 @@ function setupBatchScanner() {
         log(currentOnly ? 'Chat đang mở: ' + chats[0].name + '.'
           : 'Đã lấy ' + chats.length + '/' + limit + ' chat trong mục ' + category + '.');
       }
-      const anchor = chats[0];
-      if (!currentOnly && anchor) {
-        log('Mốc danh sách: ' + anchor.name + ' · Quét theo thứ tự từ trên xuống đã chốt.');
-      }
+      if (!currentOnly && found) log('Chat đã chọn: ' + chats.map(chat => chat.name).join(' · '));
+      if (skippedGroupNames.length) log('Đã lọc theo tùy chọn Bỏ qua chat nhóm: ' + skippedGroupNames.join(' · '));
       const jobs = chats.map((target, index) => ({target, index, scanned: new Set(), failures: 0}));
       const queue = jobs.slice();
       let retryStarted = false;
       for (const job of queue) {
         if (stopRequested) break;
+        if (queued && !scanServerConnected) {
+          throw new Error('Máy chủ quét ảnh chưa được xác thực.');
+        }
         if (job.retry && !retryStarted) {
           retryStarted = true;
           batchStatus.textContent = 'Đang chờ thử lại các chat gặp lỗi…';
@@ -442,7 +530,7 @@ function setupBatchScanner() {
         const requireOldMarker = range => {
           if (!range.baseline) return;
           missingMarker = true;
-          throw new Error(range.markerTimedOut ? 'Timeout sau 25 giây. Chưa tìm thấy mốc #OCR cũ.'
+          throw new Error(range.markerTimedOut ? 'Timeout sau ' + (range.markerTimeout ?? 25) + ' giây. Chưa tìm thấy mốc #OCR cũ.'
             : 'Chưa tìm thấy mốc #OCR cũ trong lịch sử chat.');
         };
         try {
@@ -451,13 +539,28 @@ function setupBatchScanner() {
           if (stopRequested) break;
           const key = 'scannerBoundary:' + target.id;
           const saved = (await chrome.storage.local.get(key))[key] || {};
+          const snapshot = queued ? saved.pending?.range : null;
+          if (queued && saved.pending && !job.marker) {
+            job.marker = saved.pending.marker;
+            job.work = saved.pending.work;
+            job.sent = Boolean(saved.pending.confirmed);
+            if (!job.sent) {
+              if (!scanServerConnected) throw new Error('Máy chủ quét ảnh chưa được xác thực.');
+              const confirmation = await runInZalo(sendScanMarker, [
+                target.id, job.marker, saved.pending.tailId, true, run.id
+              ]);
+              job.sent = confirmation.sent;
+              if (!job.sent) throw new Error(confirmation.blocked || confirmation.uncertain || 'Chưa xác nhận được mốc.');
+              await chrome.storage.local.set({[key]: {...saved, pending: {...saved.pending, confirmed: true}}});
+            }
+          }
           const invalid = [...new Set(saved.invalid || [])].filter(marker => marker !== job.marker);
           if (!job.sent) {
             batchStatus.textContent = label + ' · Đang kiểm tra ảnh trước khi gửi mốc…';
             log(batchStatus.textContent);
             const candidate = await readCurrentChat('', '', target.id, {
               runId: run.id, checkPhotos: true, invalid: saved.invalid || []
-            });
+            }, run.controller.signal);
             if (stopRequested) break;
             requireOldMarker(candidate);
             if (candidate.future) throw new Error(candidate.future + ' ảnh có giờ gửi vượt quá giờ máy hơn 2 phút.');
@@ -472,15 +575,32 @@ function setupBatchScanner() {
               if (stopRequested) break;
             }
             const reuseDraft = Boolean(job.marker);
-            job.marker ??= makeScanMarker();
+            if (!job.marker) {
+              const firstPhoto = candidate.photos.reduce((first, photo) => photo.id < first.id ? photo : first);
+              const markerName = isGroup && firstPhoto.senderId
+                ? firstPhoto.senderName || 'Người gửi ' + firstPhoto.senderId
+                : candidate.conversation || target.name;
+              job.marker = await makeScanMarker(markerName);
+            }
             job.work = saved.work || saved.closing || job.marker;
             // Persist before sending so an interrupted run cannot leave a valid boundary.
-            await chrome.storage.local.set({[key]: {invalid: [...invalid, job.marker], work: job.work}});
+            const boundary = {invalid: [...invalid, job.marker], work: job.work};
+            if (queued) boundary.pending = {marker: job.marker, work: job.work, tailId: candidate.tailId};
+            await chrome.storage.local.set({[key]: boundary});
+            if (queued && !scanServerConnected) throw new Error('Máy chủ quét ảnh chưa được xác thực.');
             batchStatus.textContent = label + ' · Đang gửi mốc ' + job.marker + '…';
             log(batchStatus.textContent);
             const confirmation = await runInZalo(sendScanMarker, [target.id, job.marker, candidate.tailId, reuseDraft, run.id]);
             job.sent = confirmation.sent;
+            if (queued && confirmation.tailChanged) {
+              await chrome.storage.local.set({[key]: {invalid: boundary.invalid}});
+              job.marker = job.work = undefined;
+            }
             if (!job.sent) throw new Error(confirmation.blocked || confirmation.uncertain || 'Chưa xác nhận được mốc.');
+            if (queued) {
+              boundary.pending.confirmed = true;
+              await chrome.storage.local.set({[key]: boundary});
+            }
             markerInput.value = job.marker;
             document.getElementById('generated-field').hidden = false;
             if (stopRequested) break;
@@ -488,11 +608,17 @@ function setupBatchScanner() {
 
           batchStatus.textContent = label + ' · Đang chờ Zalo tải ảnh giữa hai mốc…';
           log(batchStatus.textContent);
-          const range = await readCurrentChat('', '', target.id, {runId: run.id, newMarker: job.marker, invalid});
+          const range = snapshot || await readCurrentChat('', '', target.id, {
+            runId: run.id, newMarker: job.marker, invalid
+          }, run.controller.signal);
           if (stopRequested) break;
           requireOldMarker(range);
           if (range.future) throw new Error(range.future + ' ảnh có giờ gửi vượt quá giờ máy hơn 2 phút.');
           if (!range.photos.length) throw new Error('Không còn xác nhận được ảnh giữa hai mốc.');
+          if (queued && !snapshot) {
+            await chrome.storage.local.set({[key]: {invalid: [...invalid, job.marker], work: job.work,
+              pending: {marker: job.marker, work: job.work, confirmed: true, range}}});
+          }
           const sender = range.conversation || target.name;
           const result = await scanPhotos(run, {
             photos: range.photos.filter(photo => !job.scanned.has(photo.id)),
@@ -502,7 +628,9 @@ function setupBatchScanner() {
           for (const key of ['added', 'duplicates', 'blank']) totals[key] += result[key];
           job.failures = result.failures;
           if (result.day > day) day = result.day;
-          log(label + ' · ' + photoSummary(result, true));
+          log(label + ' · ' + (queued
+            ? result.progress + ' · ' + result.added + ' ảnh mới vào hàng đợi.'
+            : photoSummary(result, true)));
           if (stopRequested) break;
           if (result.failures) throw new Error('Còn ảnh lỗi. ' + result.firstError);
           await chrome.storage.local.set({[key]: {invalid, last: job.marker}});
@@ -516,7 +644,7 @@ function setupBatchScanner() {
             log(label + ' · Tạm bỏ qua, sẽ thử lại sau. ' + error.message);
             continue;
           }
-          const notice = job.sent && !missingMarker ? '#OCRERROR{' + job.marker + '}' : '';
+          const notice = !queued && job.sent && !missingMarker ? '#OCRERROR{' + job.marker + '}' : '';
           let delivery = 'Chưa gửi vì không mở lại được chat.';
           if (notice && opened) {
             try {
@@ -543,13 +671,22 @@ function setupBatchScanner() {
         + completed + '/' + found + ' chat đã xử lý · '
         + empty + ' chat không có ảnh · ' + skipped + ' chat bỏ qua.'
         + (groups ? ' Đã bỏ qua ' + groups + ' nhóm theo tùy chọn.' : '')
-        + '\n' + photoSummary(totals, true)
+        + '\n' + (queued
+          ? totals.added + ' ảnh mới vào hàng đợi · ' + totals.duplicates + ' ảnh đã lưu.'
+          : photoSummary(totals, true))
         + (firstSkip ? '\nChưa hoàn tất: ' + firstSkip : '');
       if (firstSkip) batchStatus.className = 'scan-error';
     } catch (error) {
       batchStatus.textContent = stopRequested ? 'Đã dừng khẩn cấp.' : 'Lượt quét dừng. ' + error.message;
       if (!stopRequested) batchStatus.className = 'scan-error';
     } finally {
+      if (!stopRequested && session.source && typeof deliverQuickCodeNotices === 'function') {
+        try {
+          await deliverQuickCodeNotices(run);
+        } catch (error) {
+          log('Thông báo QuickCode: ' + error.message);
+        }
+      }
       activeRun = null;
       log(batchStatus.textContent);
     }

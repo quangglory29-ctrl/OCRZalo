@@ -1,0 +1,52 @@
+{% extends "account_base.html" %}
+{% block title %}Nhật ký xử lý{% endblock %}
+{% block body %}
+{% set states = {'queued':'Chờ Gemini', 'syncing':'Chờ đối chiếu', 'counted':'Đã cộng QuickCode', 'unmatched':'Không khớp QuickCode', 'no_code':'Không thấy mã', 'needs_review':'Cần kiểm tra', 'failed':'Lỗi', 'claimed':'Máy quét đang xử lý', 'sent':'Zalo đã hiện tin gửi', 'uncertain':'Chưa xác nhận gửi', 'received':'Đã lưu ảnh', 'upload_rejected':'Ảnh bị từ chối', 'gemini_requested':'Đã bắt đầu gọi Gemini', 'gemini_read':'Gemini đã trả mã', 'retry':'Sẽ thử lại', 'notice_claimed':'Máy quét nhận việc gửi', 'notice_release':'Chưa gửi, có thể thử lại', 'notice_sent':'Zalo đã hiện tin gửi', 'notice_uncertain':'Chưa xác nhận gửi'} %}
+<h1>Nhật ký xử lý</h1>
+{% macro pager(section, title) %}
+  {% set page = pages[section] %}
+  {% if page.prev or page.next %}
+    <nav aria-label="{{ title }}">
+      {% if page.prev %}<a href="{{ page.prev }}">‹ Trang trước</a>{% endif %}
+      <span>Trang {{ page.number }}</span>
+      {% if page.next %}<a href="{{ page.next }}">Trang sau ›</a>{% endif %}
+    </nav>
+  {% endif %}
+{% endmacro %}
+<section><form method="get">
+  <label>Mốc quét hoặc ID nhóm <input name="q" value="{{ subject }}" maxlength="100"></label>
+  <button>Lọc nhật ký</button>
+  {% if subject %}<a href="{{ url_for('.admin_audit') }}">Bỏ lọc</a>{% endif %}
+</form></section>
+<section id="jobs">
+  <h2>Ảnh đã nhận</h2>
+  <table><thead><tr><th>Lượt / ảnh</th><th>Người gửi / chat</th><th>Dung lượng</th><th>Mã</th><th>Trạng thái</th></tr></thead>
+  <tbody>{% for job in jobs %}<tr>
+    <td><a href="{{ url_for('.admin_audit', q=job.batch) }}">{{ job.batch }}</a><br>
+      {% if job.bytes %}<a href="{{ url_for('.evidence', photo_id=job.photo_id) }}">Ảnh #{{ job.photo_id }}</a>
+      {% else %}Ảnh #{{ job.photo_id }} đã xóa{% endif %}<br><code>{{ job.source_id }}</code></td>
+    <td>{{ job.sender }}<br>{{ job.conversation }}</td><td>{{ (job.bytes / 1024)|round(1) }} KiB</td>
+    <td>{{ job.code or '—' }}</td><td>{{ states.get(job.state, job.state) }}{% if job.error %}<br>{{ job.error }}{% endif %}
+      {% if job.attempts %}<br>Lỗi liên tiếp: {{ job.attempts }}{% endif %}</td>
+  </tr>{% else %}<tr><td colspan="5">Chưa có ảnh phù hợp.</td></tr>{% endfor %}</tbody></table>
+  {{ pager('jobs', 'Trang ảnh đã nhận') }}
+</section>
+<section id="notices">
+  <h2>Thông báo gửi nhóm Zalo</h2>
+  <table><thead><tr><th>Nhóm</th><th>ID mục QuickCode</th><th>Trạng thái</th></tr></thead>
+  <tbody>{% for notice in notices %}<tr>
+    <td><a href="{{ url_for('.admin_audit', q=notice.chat_id) }}">{{ notice.chat_id }}</a></td>
+    <td>{{ notice.record_id }}</td><td>{{ states.get(notice.state, notice.state) }}</td>
+  </tr>{% else %}<tr><td colspan="3">Chưa có thông báo phù hợp.</td></tr>{% endfor %}</tbody></table>
+  {{ pager('notices', 'Trang thông báo Zalo') }}
+</section>
+<section id="events">
+  <h2>Sự kiện mới nhất</h2>
+  <table><thead><tr><th>Giờ Việt Nam</th><th>Lượt hoặc nhóm</th><th>Mục</th><th>Sự kiện</th><th>Chi tiết</th></tr></thead>
+  <tbody>{% for event in events %}<tr>
+    <td>{{ event.happened[:19]|replace('T', ' ') }}</td><td><a href="{{ url_for('.admin_audit', q=event.subject) }}">{{ event.subject }}</a></td>
+    <td>{{ event.item }}</td><td>{{ {'images_deleted': 'Xóa tệp ảnh', 'ocr_records_deleted': 'Xóa dữ liệu OCR', 'gemini_result': 'Kết quả Gemini'}.get(event.kind, states.get(event.kind, event.kind)) }}</td><td>{{ event.detail }}</td>
+  </tr>{% else %}<tr><td colspan="5">Chưa có sự kiện phù hợp.</td></tr>{% endfor %}</tbody></table>
+  {{ pager('events', 'Trang sự kiện xử lý') }}
+</section>
+{% endblock %}

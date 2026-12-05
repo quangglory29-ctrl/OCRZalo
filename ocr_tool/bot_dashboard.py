@@ -211,7 +211,7 @@ def dashboard_app(controller):
 
     @app.post("/api/bot/<action>")
     def bot_action(action):
-        if request.headers.get("Origin") != QUICKCODE_ADDRESS:
+        if request.headers.get("Origin") != app.config.get("QUICKCODE_UI_ORIGIN", QUICKCODE_ADDRESS):
             return jsonify(error="Thao tác phải được thực hiện từ bảng điều khiển cục bộ."), 403
         try:
             if action == "start":

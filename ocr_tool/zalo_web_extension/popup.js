@@ -24,8 +24,18 @@ let sourceTabId = null;
 let busy = false;
 let logEntries = [];
 let errorEntries = [];
+let scheduledScanState;
 let preview = null;
 let resultDay = '';
+const scheduledLogPage = typeof location !== 'undefined' && new URLSearchParams(location.search).has('auto');
+
+function scanStateKey() {
+  return (scheduledLogPage ? 'scannerScheduleState:' : 'scannerState:') + panelWindowId;
+}
+
+function visibleScheduledScanState() {
+  return !scheduledLogPage && document.getElementById('scan-mode').value === 'auto' ? scheduledScanState : null;
+}
 
 function markerValues() {
   return ['older', 'newer'].map(field => document.getElementById(field).value.trim());
@@ -34,7 +44,7 @@ function markerValues() {
 function saveState() {
   if (panelWindowId === undefined) return;
   void chrome.storage.session.set({
-    ['scannerState:' + panelWindowId]: {
+    [scanStateKey()]: {
       sourceTabId, preview, markers: markerValues(), selectedSender: groupSender.value,
       status: status.textContent, batchStatus: batchStatus.textContent, resultDay, logEntries, errorEntries, interrupted: busy
     }
@@ -42,7 +52,9 @@ function saveState() {
 }
 
 function showLog() {
-  logs.replaceChildren(...[...logEntries].reverse().map(entry => {
+  const displayed = visibleScheduledScanState()?.logEntries || logEntries;
+  document.getElementById('scan-log-title').textContent = visibleScheduledScanState() ? 'Nhật ký quét theo lịch' : 'Nhật ký quét';
+  logs.replaceChildren(...[...displayed].reverse().map(entry => {
     const item = document.createElement('li');
     item.textContent = entry.time + ' · ' + entry.message;
     return item;
@@ -50,14 +62,20 @@ function showLog() {
 }
 
 function showErrorLog() {
-  errorLogEmpty.hidden = errorEntries.length > 0;
-  errorLog.replaceChildren(...[...errorEntries].reverse().map(entry => {
+  const displayed = visibleScheduledScanState()?.errorEntries || errorEntries;
+  errorLogEmpty.hidden = displayed.length > 0;
+  errorLog.replaceChildren(...[...displayed].reverse().map(entry => {
     const item = document.createElement('li');
     const notice = entry.notice ? entry.notice + ' · ' + entry.delivery : 'Chưa có mã #OCRERROR.';
     const marker = !entry.notice && entry.marker ? '\nMốc liên quan ' + entry.marker : '';
     item.textContent = entry.time + ' · ' + entry.name + '\n' + entry.reason + '\n' + notice + marker;
     return item;
   }));
+}
+
+function refreshScanLogs() {
+  showLog();
+  showErrorLog();
 }
 
 function log(message, chatError) {
@@ -99,17 +117,20 @@ function saveDraft() {
 }
 
 async function initialize() {
+  if (typeof scanSettingsReady !== 'undefined') await scanSettingsReady;
   panelWindowId = (await chrome.windows.getCurrent()).id;
   const sourceKey = 'scannerSource:' + panelWindowId;
-  const stateKey = 'scannerState:' + panelWindowId;
-  const saved = await chrome.storage.session.get([sourceKey, stateKey]);
+  const stateKey = scanStateKey();
+  const scheduleKey = 'scannerScheduleState:' + panelWindowId;
+  const saved = await chrome.storage.session.get([sourceKey, stateKey, scheduleKey]);
   const state = saved[stateKey];
+  scheduledScanState = saved[scheduleKey];
   sourceTabId = saved[sourceKey]?.tabId ?? null;
   logEntries = state?.logEntries || [];
   errorEntries = state?.errorEntries || [];
-  showLog();
-  showErrorLog();
+  refreshScanLogs();
   await restoreDraft();
+  setResultDay(state?.sourceTabId === sourceTabId ? state.resultDay : '');
   if (state?.sourceTabId !== sourceTabId) return;
   batchStatus.textContent = state.batchStatus || '';
   if (markerValues().every((value, index) => value === state.markers[index])) {
@@ -120,7 +141,6 @@ async function initialize() {
     }
     status.textContent = state.status || status.textContent;
   }
-  setResultDay(state.resultDay);
   if (state.interrupted) {
     status.textContent = 'Lượt trước bị gián đoạn khi bảng đóng. Quét lại để tiếp tục, ảnh đã lưu sẽ được bỏ qua.';
     saveState();
@@ -169,13 +189,21 @@ document.getElementById('show-zalo').addEventListener('click', async () => {
 
 const ready = initialize().catch(error => { status.textContent = error.message; });
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'session') return;
+  const schedule = changes['scannerScheduleState:' + panelWindowId];
+  if (schedule && !scheduledLogPage) {
+    scheduledScanState = schedule.newValue;
+    refreshScanLogs();
+  }
   const tabId = changes['scannerSource:' + panelWindowId]?.newValue?.tabId;
-  if (area !== 'session' || !tabId) return;
+  if (!tabId) return;
   void ready.then(() => switchSource(tabId)).catch(error => { status.textContent = error.message; });
 });
 
-async function readChat(older, newer, expectedChatId = '', batch = null) {
+async function readChat(older, newer, expectedChatId = '', batch = null, markerWaitSeconds = 25) {
   try {
+    const markerTimeout = Number.isInteger(markerWaitSeconds) && markerWaitSeconds >= 1 && markerWaitSeconds <= 120
+      ? markerWaitSeconds : 25;
     const chat = document.querySelector('#messageViewScroll');
     if (!chat) throw new Error('Hãy mở một cuộc trò chuyện trên Zalo Web.');
     const automatic = !older && !newer;
@@ -192,7 +220,7 @@ async function readChat(older, newer, expectedChatId = '', batch = null) {
     let markerTimedOut = false;
     let scroll;
     const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-    const outgoingMarker = /^#OCR-[A-Z0-9]{12}$/;
+    const outgoingMarker = /^#OCR-(?:[A-Z0-9]{12}|[0-9]{6}-[A-Z0-9]{1,40}-[A-Z0-9]{2})$/;
     function markerTexts(row) {
       const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
       const texts = [];
@@ -215,7 +243,7 @@ async function readChat(older, newer, expectedChatId = '', batch = null) {
         }
       }
       const newest = document.querySelector('#chatViewContainer .btn-jump-new-msg');
-      const deadline = performance.now() + 25000;
+      const deadline = performance.now() + markerTimeout * 1000;
       if (newest?.getClientRects().length) newest.click();
       if (scroll) scroll.scrollTop = scroll.scrollHeight;
       await wait(450);
@@ -229,7 +257,7 @@ async function readChat(older, newer, expectedChatId = '', batch = null) {
         }
         if (performance.now() >= deadline) {
           markerTimedOut = true;
-          if (checkingPhotos && !tailId) return {photos: [], baseline: true, markerTimedOut, tailId};
+          if (checkingPhotos && !tailId) return {photos: [], baseline: true, markerTimedOut, markerTimeout, tailId};
           break;
         }
         rows = getRows();
@@ -244,14 +272,13 @@ async function readChat(older, newer, expectedChatId = '', batch = null) {
         const invalid = new Set(batch?.invalid || []);
         for (const texts of markerRows) {
           for (const value of texts) {
-            const failed = value.match(/^#OCRERROR\{(#OCR-[A-Z0-9]{12})\}$/);
-            if (failed) invalid.add(failed[1]);
+            const failed = value.match(/^#OCRERROR\{([^{}]+)\}$/);
+            if (failed && outgoingMarker.test(failed[1])) invalid.add(failed[1]);
           }
         }
         const upper = batch?.newMarker ? markerRows.findIndex(texts => texts.includes(batch.newMarker)) : -1;
-        if (batch?.newMarker && upper < 0) throw new Error('Chưa thấy mốc vừa gửi trong chat.');
         if (upper >= 0) newer = batch.newMarker;
-        const markers = (upper >= 0 ? markerRows.slice(0, upper) : markerRows)
+        const markers = (batch?.newMarker ? markerRows.slice(0, Math.max(upper, 0)) : markerRows)
           .map(texts => texts.find(value => outgoingMarker.test(value) && !invalid.has(value))).filter(Boolean);
         if (batch?.afterTail && rows.some(row => row.id === batch.afterTail) && !markers.length) break;
         if (batch && markers.length) {
@@ -274,11 +301,13 @@ async function readChat(older, newer, expectedChatId = '', batch = null) {
         scroll.scrollTop = Math.max(0, scroll.scrollTop - Math.max(1, scroll.clientHeight - 100));
         await wait(Math.min(600, remaining));
       }
+      if (batch?.newMarker && !newer) throw new Error((markerTimedOut ? 'Timeout sau ' + markerTimeout + ' giây. ' : '')
+        + 'Chưa thấy mốc vừa gửi trong chat.');
       if (batch && !older && !rows.some(row => row.id === batch.afterTail)) {
-        return {photos: [], baseline: true, markerTimedOut, tailId};
+        return {photos: [], baseline: true, markerTimedOut, markerTimeout, tailId};
       }
       if (!batch && (!older || !newer)) {
-        throw new Error(markerTimedOut ? 'Timeout sau 25 giây. Chưa thấy đủ hai mốc #OCR- do bạn gửi.'
+        throw new Error(markerTimedOut ? 'Timeout sau ' + markerTimeout + ' giây. Chưa thấy đủ hai mốc #OCR- do bạn gửi.'
           : 'Chưa thấy đủ hai mốc #OCR- do bạn gửi trong vùng đã tải.');
       }
     }
@@ -295,11 +324,15 @@ async function readChat(older, newer, expectedChatId = '', batch = null) {
         (!automatic || row.matches('.chat-message.me:not(.failed)')) && markerTexts(row).includes(text)
           ? [index] : []);
     }
-    const markerIndices = older ? findMarker(older) : [];
+    const closingIndices = newer ? findMarker(newer) : [];
+    const last = batch && !batch.newMarker ? [rows.length]
+      : automatic && !batch ? closingIndices.slice(-1) : closingIndices;
+    const olderIndices = older ? findMarker(older) : [];
+    // The automatic search already found the nearest old mark before the closing message.
+    const markerIndices = automatic ? olderIndices.filter(index => index < last[0]).slice(-1) : olderIndices;
     const checkpoint = batch?.afterTail ? rows.findIndex(row => row.id === batch.afterTail) : -1;
     const first = checkpoint >= 0 && (!markerIndices.length || checkpoint > markerIndices.at(-1))
       ? [checkpoint] : markerIndices;
-    const last = batch && !batch.newMarker ? [rows.length] : findMarker(newer);
     if ((!batch && !newer) || first.length !== 1 || last.length !== 1 || first[0] >= last[0]) {
       throw new Error('Cần thấy đúng một tin nhắn cho mỗi mốc, với mốc cũ ở phía trên.');
     }
@@ -323,7 +356,7 @@ async function readChat(older, newer, expectedChatId = '', batch = null) {
     const messageSenderName = row => [...row.querySelectorAll('.message-sender-name-content .truncate')]
       .find(element => !element.closest('.quote-banner'))?.textContent.trim().slice(0, 200);
     const memberNames = new Map();
-    if (isGroup && !checkingPhotos) {
+    if (isGroup) {
       for (const row of rows) {
         const author = row.id.match(groupMessageId);
         if (!author || author[1] === '0' || row.matches('.chat-message.me')) continue;
@@ -370,7 +403,7 @@ async function readChat(older, newer, expectedChatId = '', batch = null) {
         // ID img-* là phần tử ảnh thật. Khung album có thể giữ URL ảnh chờ.
         if (!previous || (url && (!previous.url || graphic.id.startsWith('img-')))) {
           let senderName;
-          if (!checkingPhotos && chatId.startsWith('g')) {
+          if (chatId.startsWith('g')) {
             senderName = memberNames.get(chatId + ':' + senderId);
             if (!groupMessageId.test(row.id)) senderName ||= messageSenderName(row);
           }
@@ -406,7 +439,7 @@ async function readChat(older, newer, expectedChatId = '', batch = null) {
         scroll.scrollTop = scroll.scrollHeight;
         await wait(450);
       }
-      return {photos: Array.from(photos.values()), baseline: false, future: future.size, isGroup, tailId};
+      return {photos: Array.from(photos.values()), baseline: false, future: future.size, isGroup, conversation, tailId};
     }
     return {photos: Array.from(photos.values()), future: future.size, firstFuture, isGroup, conversation, tailId,
       markers: newer ? [older, newer] : [older],
@@ -430,8 +463,21 @@ async function runInZalo(func, args) {
   return execution.result;
 }
 
-function readCurrentChat(older, newer, expectedChatId = '', batch = null) {
-  return runInZalo(readChat, [older, newer, expectedChatId, batch]);
+async function readCurrentChat(older, newer, expectedChatId = '', batch = null, signal) {
+  const queued = typeof requireScanServer === 'function';
+  const {markerWaitSeconds = 25, photoWaitSeconds = 3} = queued
+    ? await chrome.storage.local.get(['markerWaitSeconds', 'photoWaitSeconds']) : {};
+  const read = () => runInZalo(readChat, [older, newer, expectedChatId, batch, markerWaitSeconds]);
+  let range = await read();
+  if (!queued || range.photos.length || range.baseline || range.future) return range;
+  const deadline = Date.now() + photoWaitSeconds * 1000;
+  while (!signal?.aborted && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, Math.min(750, deadline - Date.now())));
+    if (signal?.aborted) break;
+    range = await read();
+    if (range.photos.length || range.baseline || range.future) return range;
+  }
+  return range;
 }
 
 async function readZaloBlob(url) {
@@ -615,8 +661,16 @@ function selectedPhotos() {
 
 function setResultDay(day) {
   resultDay = day || '';
-  document.getElementById('results-link').href = resultDay ? ocrPage + '?day=' + resultDay : ocrPage;
+  const link = document.getElementById('results-link');
+  if (typeof requireScanServer === 'function' && !queuedScanOrigin) {
+    link.removeAttribute('href');
+    return;
+  }
+  const resultsPage = typeof queuedScanOrigin !== 'undefined' && queuedScanOrigin
+    ? queuedScanOrigin + '/nhan-anh' : ocrPage;
+  link.href = resultDay ? resultsPage + '?day=' + resultDay : resultsPage;
 }
+document.addEventListener('scan-server-saved', () => setResultDay(resultDay));
 
 function clearPreview() {
   preview = null;
@@ -636,7 +690,7 @@ clearDraft.addEventListener('click', async () => {
   try {
     await Promise.all([
       chrome.storage.local.remove('scannerDraft:' + sourceTabId),
-      chrome.storage.session.remove('scannerState:' + panelWindowId)
+      chrome.storage.session.remove(scanStateKey())
     ]);
     for (const field of draftFields) document.getElementById(field).value = '';
     clearPreview();
@@ -712,9 +766,29 @@ form.addEventListener('input', event => {
   saveState();
 });
 
+async function runManualScanOperation(operation) {
+  try {
+    await ready;
+    await navigator.locks.request('zalo-ocr-batch', {ifAvailable: true}, async lock => {
+      if (typeof requireScanServer === 'function') {
+        if ((await chrome.storage.local.get('autoScan')).autoScan) {
+          status.textContent = 'Tắt tự quét trước khi chạy thử.';
+          return;
+        }
+        if (!scanServerConnected) return;
+      }
+      if (!lock || busy) {
+        status.textContent = 'Zalo đang bận với lượt quét hoặc thông báo. Hãy thử lại khi xong.';
+        return;
+      }
+      await operation();
+    });
+  } catch (error) {
+    status.textContent = error.message;
+  }
+}
+
 async function previewCurrentChat(automatic) {
-  await ready;
-  if (busy) return;
   busy = true;
   clearPreview();
   const inputs = [...form.querySelectorAll('input, select')];
@@ -754,11 +828,12 @@ async function previewCurrentChat(automatic) {
 
 form.addEventListener('submit', event => {
   event.preventDefault();
-  void previewCurrentChat(false);
+  return runManualScanOperation(() => previewCurrentChat(false));
 });
-findMarkers.addEventListener('click', () => { void previewCurrentChat(true); });
+findMarkers.addEventListener('click', () => runManualScanOperation(() => previewCurrentChat(true)));
 
 async function checkOcrPage(requireBatch = false, reverseLookup = false) {
+  if (typeof requireScanServer === 'function') return requireScanServer();
   let capabilities;
   try {
     const response = await fetch(new URL('/api/nhan-anh/capabilities', ocrPage), {
@@ -777,6 +852,10 @@ async function checkOcrPage(requireBatch = false, reverseLookup = false) {
 }
 
 async function scanPhotos(run, batch, output, signal) {
+  if (typeof requireScanServer === 'function') {
+    if (!batch.scanBatch) throw new Error('Chưa có mốc #OCR hợp lệ để gửi ảnh lên máy chủ.');
+    return scanQueuedPhotos(run, batch, output, signal);
+  }
   let added = 0, duplicates = 0, failures = 0, blank = 0;
   let firstError = '', day = '';
   for (const [index, photo] of batch.photos.entries()) {
@@ -854,9 +933,9 @@ function photoSummary({added, duplicates, failures, blank}, batchScan = false) {
     + blank + ' ảnh chưa có mã · ' + failures + ' ảnh lỗi.';
 }
 
-scan.addEventListener('click', async () => {
-  await ready;
-  if (!preview || busy) return;
+async function scanPreview() {
+  const queued = typeof requireScanServer === 'function';
+  if (!preview) return;
   const sender = document.getElementById('sender').value.trim();
   const conversation = document.getElementById('conversation').value.trim();
   if (!sender || (preview.isGroup && !conversation)) {
@@ -866,9 +945,16 @@ scan.addEventListener('click', async () => {
   const closingMarker = preview.markers?.at(-1) || '';
   const batch = {
     photos: selectedPhotos(), sender, conversation: conversation || 'Zalo Web · ' + sender,
-    closingMarker: /^#OCR-[A-Z0-9]{12}$/.test(closingMarker) ? closingMarker : ''
+    closingMarker: /^#OCR-(?:[A-Z0-9]{12}|[0-9]{6}-[A-Z0-9]{1,40}-[A-Z0-9]{2})$/.test(closingMarker) ? closingMarker : ''
   };
   if (!batch.photos.length) return;
+  if (queued) {
+    if (!batch.closingMarker) {
+      status.textContent = 'Mốc mới phải là mốc #OCR hợp lệ để gửi ảnh lên máy chủ.';
+      return;
+    }
+    batch.scanBatch = batch.closingMarker;
+  }
   busy = true;
   scan.disabled = check.disabled = clearDraft.disabled = findMarkers.disabled = runBatch.disabled = runReverse.disabled = true;
   const inputs = Array.from(form.querySelectorAll('input, select'));
@@ -876,13 +962,15 @@ scan.addEventListener('click', async () => {
   try {
     log('Bắt đầu quét ' + batch.photos.length + ' ảnh của ' + batch.sender + ' trong ' + batch.conversation + '.');
     await checkOcrPage();
-    const result = await scanPhotos({}, batch, status);
+    const result = await scanPhotos(queued ? {id: crypto.randomUUID()} : {}, batch, status);
     setResultDay(result.day);
-    status.textContent = photoSummary(result) + ' Bấm Số liệu OCR và QuickCode để xem bằng chứng.'
+    status.textContent = (queued
+      ? result.progress + ' · ' + result.added + ' ảnh mới vào hàng đợi · ' + result.failures + ' ảnh lỗi. Xem tiến độ ở Trạng thái dữ liệu trên máy chủ.'
+      : photoSummary(result) + ' Bấm Số liệu OCR và QuickCode để xem bằng chứng.')
       + (result.firstError ? ' Lỗi đầu tiên — ' + result.firstError : '');
     log(status.textContent);
   } catch (error) {
-    status.textContent = error.message + ' Kiểm tra trang OCR ở cổng 5000.';
+    status.textContent = error.message;
     log('Lượt quét dừng — ' + status.textContent);
   } finally {
     busy = false;
@@ -891,6 +979,8 @@ scan.addEventListener('click', async () => {
     scan.disabled = !selectedPhotos().length;
     saveState();
   }
-});
+}
 
-setupBatchScanner();
+scan.addEventListener('click', () => runManualScanOperation(scanPreview));
+
+const runScheduledScan = setupBatchScanner();

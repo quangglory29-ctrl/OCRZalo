@@ -1,0 +1,50 @@
+{% extends "account_base.html" %}
+{% block title %}Ảnh đã lưu{% endblock %}
+{% block body %}
+<h1>Ảnh đã lưu</h1>
+<section>
+  <form method="get">
+    <label>Khoảng thời gian <select name="period" style="font:inherit;padding:8px">
+      <option value="day"{% if period == 'day' %} selected{% endif %}>Theo ngày</option>
+      <option value="week"{% if period == 'week' %} selected{% endif %}>Theo tuần</option>
+      <option value="month"{% if period == 'month' %} selected{% endif %}>Theo tháng</option>
+    </select></label>
+    <label>Chọn ngày trong khoảng cần xem <input type="date" name="day" value="{{ day }}" max="{{ today }}" required></label>
+    <button>Xem dữ liệu</button>
+  </form>
+  {% set selected_range = first_day.strftime('%d/%m/%Y') ~ (' – ' ~ last_day.strftime('%d/%m/%Y') if first_day != last_day else '') %}
+  <p><strong>{{ selected_range }}</strong> · {{ summary.records }} bản ghi OCR · {{ summary.total }} tệp ảnh{% if summary.pending %} · {{ summary.pending }} đang xử lý{% endif %}.</p>
+  {% if removed is not none %}<p role="status">Đã xóa {{ removed }} {{ 'bản ghi OCR' if removed_action == 'records' else 'tệp ảnh' }}.</p>{% endif %}
+  {% if can_delete and summary.records > summary.pending %}
+  <details>
+    <summary>Xóa dữ liệu</summary>
+    <form method="post">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="day" value="{{ day }}">
+      <input type="hidden" name="period" value="{{ period }}">
+      <fieldset>
+        <legend>Dữ liệu cần xóa trong khoảng {{ selected_range }}</legend>
+        {% if summary.total > summary.pending_images %}
+        <label><input type="radio" name="action" value="images" required> Chỉ xóa {{ summary.total - summary.pending_images }} tệp ảnh, giữ bản ghi OCR</label>
+        {% endif %}
+        <label><input type="radio" name="action" value="records" required> Xóa {{ summary.records - summary.pending }} bản ghi OCR cùng tệp ảnh và nhật ký xử lý liên quan</label>
+      </fieldset>
+      <p>Giữ số lượt đã cộng vào QuickCode. Bỏ qua ảnh đang xử lý.</p>
+      <label><input type="checkbox" name="confirm" value="yes" required> Xác nhận xóa vĩnh viễn dữ liệu đã chọn</label>
+      <button style="background:#952827">Xóa dữ liệu</button>
+    </form>
+  </details>
+  {% endif %}
+</section>
+<section>
+  <table><thead><tr><th>Giờ gửi</th><th>Người gửi</th><th>Cuộc trò chuyện</th><th>Mã</th><th>Ảnh</th></tr></thead>
+  <tbody>
+    {% for photo in photos %}
+    <tr><td>{{ photo.sent_at[:16]|replace('T', ' ') }}</td><td>{{ photo.sender }}</td><td>{{ photo.conversation }}</td>
+    <td>{{ photo.code or '—' }}</td><td><a href="{{ url_for('.evidence', photo_id=photo.id) }}" target="_blank" rel="noopener">Mở ảnh #{{ photo.id }}</a> · {{ (photo.bytes / 1024)|round(1) }} KiB</td></tr>
+    {% else %}<tr><td colspan="5">Không có tệp ảnh trong khoảng này.</td></tr>{% endfor %}
+  </tbody></table>
+  {% if page > 1 %}<a href="{{ url_for('.admin_photos', day=day, period=period, page=page-1) }}">‹ Trang trước</a>{% endif %}
+  {% if more %}<a href="{{ url_for('.admin_photos', day=day, period=period, page=page+1) }}">Trang sau ›</a>{% endif %}
+</section>
+{% endblock %}

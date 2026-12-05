@@ -90,6 +90,118 @@ class ZaloWebIntakeTests(unittest.TestCase):
             self.assertEqual(gemini.call_count, 2)
             self.ocr.assert_not_called()
 
+    def test_queued_upload_resumes_by_id_and_counts_once_per_batch(self):
+        store = QuickCodeStore(Path(self.directory.name) / "QuickCode.json")
+        write_records(store.path, [{"id": "one", "name": "K380", "used": 0, "limit": 50}])
+        batch = "/api/scan-batches/%23OCR-041226-QUANGNGUYEN-A1"
+        img = BytesIO()
+        Image.new("RGB", (400, 400), "white").save(img, "PNG")
+        base = int(self.sent.replace(second=0, microsecond=0).timestamp() * 1000)
+
+        def upload(numbers, path=batch):
+            data = {}
+            items = []
+            for index, number in enumerate(numbers):
+                items.append({"sender": "A", "conversation": "Nhóm", "zalo_photo_id": f"{base + number}.42.g91",
+                              "sent_at": self.sent.strftime("%Y-%m-%dT%H:%M")})
+                data[f"image_{index}"] = (BytesIO(img.getvalue()), "photo.png")
+            return self.client.post(path, data={**data, "manifest": json.dumps(items)}).get_json()["photos"]
+
+        with (patch.dict(web.app.config, {"INTAKE_QUEUE_UPLOAD": True}),
+              patch.object(intake, "QUICKCODE", store),
+              patch.object(intake, "read_codes", return_value={"K380"}) as gemini):
+            for start in (0, 10):
+                self.assertTrue(all(row["status"] == 202 for row in upload(range(start, start + 10))))
+            uploaded = {row["source_id"] for row in self.client.get(batch).get_json()["photos"]}
+            remaining = [number for number in range(30) if f"{base + number}.42.g91" not in uploaded]
+            self.assertEqual(remaining, list(range(20, 30)))
+            upload(remaining)
+            upload([0, 20])
+            upload([0], batch[:-1] + "2")
+            for _ in range(62):
+                self.assertTrue(intake.process_photo_job("test-key"))
+            self.assertFalse(intake.process_photo_job("test-key"))
+            self.assertEqual(gemini.call_count, 31)
+            self.assertEqual(store.read()[0]["used"], 31)
+            photos = self.client.get(batch).get_json()["photos"]
+            self.assertTrue(all(row["state"] == "counted" and row["bytes"] > 0 and row["sender"] == "A"
+                                for row in photos))
+            with intake.evidence_db() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM scan_events WHERE kind = 'counted'").fetchone()[0], 31)
+
+    def test_queued_gemini_matches_candidates_exactly_then_soft_without_guessing(self):
+        store = QuickCodeStore(Path(self.directory.name) / "QuickCode.json")
+        write_records(store.path, [
+            {"id": "one", "name": "Mục 0906431755", "used": 0, "limit": 10},
+            {"id": "two", "name": "Mục 0906431756", "used": 0, "limit": 10},
+            {"id": "three", "name": "Mục 28103", "used": 0, "limit": 10},
+        ])
+        batch = "#OCR-000000000012"
+        cases = [
+            ("", {"0906431755", "28104"}, "0906431755", "counted"),
+            ("soft", {"28104", "5555555555"}, "28103", "counted"),
+            ("soft", {"0906431757"}, None, "needs_review"),
+            ("soft", {"0906431755", "0906431756"}, None, "needs_review"),
+            ("strict", {"28104"}, None, "unmatched"),
+            ("soft", set(), None, "no_code"),
+        ]
+        with intake.evidence_db() as db:
+            for photo_id, (matching, _, _, _) in enumerate(cases, 1):
+                db.execute("""
+                    INSERT INTO photos (id, conversation, sender, sent_at, sent_day, conversation_key,
+                                        sender_key, digest, mime, image)
+                    VALUES (?, 'Chat', 'Sender', '2026-12-05T12:34', '2026-12-05', 'g123', '1', ?, 'image/png', X'0102')
+                """, (photo_id, str(photo_id)))
+                db.execute("INSERT INTO photo_jobs (photo_id,batch,source_id,matching) VALUES (?,?,?,?)",
+                           (photo_id, batch, str(photo_id), matching))
+        with (patch.object(intake, "QUICKCODE", store),
+              patch.object(intake, "read_codes", side_effect=[codes for _, codes, _, _ in cases]) as gemini):
+            while intake.process_photo_job("test-key"):
+                pass
+        self.assertEqual(gemini.call_count, len(cases))
+        self.assertTrue(all(call.kwargs["reverse"] for call in gemini.call_args_list))
+        with intake.evidence_db() as db:
+            rows = db.execute("""
+                SELECT photos.code, photo_jobs.state, scan_events.detail FROM photo_jobs JOIN photos ON photos.id=photo_id
+                JOIN scan_events ON subject=batch AND item=CAST(photo_id AS TEXT) AND kind='gemini_result'
+                ORDER BY photo_id
+            """).fetchall()
+        self.assertEqual([tuple(row) for row in rows], [(code, state, ", ".join(sorted(codes)))
+                                                        for _, codes, code, state in cases])
+        self.assertEqual([row["used"] for row in store.read()], [1, 0, 1])
+
+    def test_queued_reverse_combines_client_ocr_and_gemini(self):
+        store = QuickCodeStore(Path(self.directory.name) / "QuickCode.json")
+        write_records(store.path, [{"id": "one", "name": "Mục 28103", "used": 0, "limit": 10}])
+        batch = "/api/scan-batches/%23OCR-041226-QUANGNGUYEN-A1"
+        base = int(self.sent.replace(second=0, microsecond=0).timestamp() * 1000)
+
+        def upload(number, matching, candidates):
+            image = BytesIO()
+            Image.new("RGB", (400, 400), (number, 255, 255)).save(image, "PNG")
+            image.seek(0)
+            item = {"sender": "A", "conversation": "Nhóm", "zalo_photo_id": f"{base + number}.42.g91",
+                    "sent_at": self.sent.strftime("%Y-%m-%dT%H:%M"), "reverse_lookup": "true",
+                    "reverse_matching": matching, "ocr_candidates": json.dumps(candidates)}
+            return self.client.post(batch, data={"manifest": json.dumps([item]),
+                                                 "image_0": (image, "photo.png")}).get_json()["photos"][0]
+
+        with (patch.dict(web.app.config, {"INTAKE_QUEUE_UPLOAD": True}),
+              patch.object(intake, "QUICKCODE", store),
+              patch.object(intake, "read_codes", side_effect=[set(), {"28103"}, set()])):
+            self.assertEqual(upload(0, "soft", ["invalid code"])["status"], 400)
+            self.assertEqual(upload(1, "soft", ["28104"])["status"], 202)
+            self.assertEqual(upload(2, "soft", ["28104"])["status"], 202)
+            self.assertEqual(upload(3, "strict", ["28104"])["status"], 202)
+            while intake.process_photo_job("test-key"):
+                pass
+        self.assertEqual(store.read()[0]["used"], 2)
+        with intake.evidence_db() as db:
+            rows = db.execute("SELECT state, sources FROM photo_jobs JOIN photo_ai_results USING(photo_id) ORDER BY photo_id").fetchall()
+        self.assertEqual([row["state"] for row in rows], ["counted", "counted", "unmatched"])
+        ocr = json.loads(rows[0]["sources"])[-1]
+        self.assertEqual((ocr["name"], ocr["codes"], ocr["matched"]), ("OCR máy khách", ["28104"], "28103"))
+
     def test_marker_batch_scans_an_already_recorded_image_and_counts_each_batch(self):
         image = BytesIO()
         Image.new("RGB", (450, 600), "white").save(image, format="PNG")

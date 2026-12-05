@@ -1,0 +1,112 @@
+{% extends "account_base.html" %}
+{% block title %}Tích hợp AI đọc ảnh{% endblock %}
+{% block body %}
+<style>
+  .ai-header { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
+  .ai-header h1, .reader h2 { margin:0; }
+  .ai-summary, .reader-state { border-radius:999px; padding:4px 10px; font-size:.9rem; font-weight:600; }
+  .ai-summary, .reader-state.on { background:#dbf1e9; color:#155e49; }
+  .reader-state.off { background:#e9edf3; color:#43536a; }
+  .reader { display:grid; gap:12px; }
+  .reader-head { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
+  .reader-identity { display:grid; gap:4px; min-width:0; }
+  .reader h2 { font-size:1.12rem; overflow-wrap:anywhere; }
+  .reader-model { color:#536379; font-size:.9rem; overflow-wrap:anywhere; }
+  .reader-controls { display:flex; gap:10px; align-items:center; }
+  .reader-controls form { margin:0; }
+  .reader button.off { color:#233449; background:#fff; }
+  .reader-tools { display:grid; gap:8px; }
+  .ai-form { display:grid; gap:8px; max-width:680px; margin-top:12px; }
+  .ai-form label, .reader-key label { margin:0; display:grid; gap:4px; }
+  .ai-form input, .ai-form select, .reader-key input { box-sizing:border-box; width:100%; }
+  .ai-form select { padding:8px; font:inherit; border:1px solid #9caec1; border-radius:6px; }
+  .ai-form button { justify-self:start; }
+  .ai-form [hidden] { display:none; }
+  .reader-key label { max-width:520px; margin-top:8px; }
+  summary { cursor:pointer; }
+</style>
+{% macro fields(name='', endpoint='', required_key=true, model='') %}
+  <label>Tên cấu hình <input name="name" required maxlength="80" value="{{ name }}"></label>
+  <label>Nhà cung cấp <select name="provider">
+    <option value="gemini"{% if not model %} selected{% endif %}>Gemini</option>
+    <option value="openai"{% if model %} selected{% endif %}>OpenAI GPT</option>
+  </select></label>
+  <label data-provider="gemini">URL Gemini <input name="endpoint" type="url" maxlength="220" value="{{ endpoint if not model }}"></label>
+  <label data-provider="openai">Model GPT <input name="model" maxlength="104" value="{{ model }}" placeholder="Ví dụ gpt-4.1-mini"></label>
+  <label>{{ 'API key' if required_key else 'API key mới' }}
+    <input name="api_key" type="password" maxlength="512" autocomplete="new-password"
+      {% if required_key %}required{% else %}placeholder="Để trống để giữ key hiện tại"{% endif %}>
+  </label>
+{% endmacro %}
+<div class="ai-header">
+  <h1>Tích hợp AI đọc ảnh</h1>
+  <span class="ai-summary">{{ profiles|selectattr('enabled')|list|length }}/{{ profiles|length }} đang bật</span>
+</div>
+<p>Mỗi ảnh qua bộ lọc OCR được gửi tới tất cả cấu hình đang bật.</p>
+{% set messages = {'create': 'Đã thêm cấu hình. Bấm Bật để bắt đầu dùng.', 'edit': 'Đã lưu thay đổi.', 'enable': 'Đã bật cấu hình.', 'disable': 'Đã tắt cấu hình.'} %}
+{% if saved in messages %}<p role="status">{{ messages[saved] }}</p>{% endif %}
+<section>
+  <details{% if not profiles or error %} open{% endif %}>
+    <summary><strong>Thêm cấu hình mới</strong></summary>
+    <form method="post" class="ai-form">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="action" value="create">
+      {{ fields(endpoint=default_endpoint) }}
+      <button>Thêm cấu hình</button>
+    </form>
+  </details>
+</section>
+{% for profile in profiles %}
+<section class="reader" data-profile-id="{{ profile.id }}">
+  <div class="reader-head">
+    <div class="reader-identity">
+      <h2>{{ profile.name }}</h2>
+      <span class="reader-model">{{ 'OpenAI' if profile.model else 'Gemini' }} ·
+        {{ profile.model or profile.endpoint.split('/models/')[-1].split(':')[0] }}</span>
+    </div>
+    <div class="reader-controls">
+      <span class="reader-state {{ 'on' if profile.enabled else 'off' }}">{{ 'Đang bật' if profile.enabled else 'Đang tắt' }}</span>
+      <form method="post">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="profile_id" value="{{ profile.id }}">
+        <button class="{{ 'off' if profile.enabled else '' }}" name="action" value="{{ 'disable' if profile.enabled else 'enable' }}"
+                aria-label="{{ 'Tắt' if profile.enabled else 'Bật' }} {{ profile.name }}">
+          {{ 'Tắt' if profile.enabled else 'Bật' }}
+        </button>
+      </form>
+    </div>
+  </div>
+  <div class="reader-tools">
+    <details class="reader-key">
+      <summary>Xem API key</summary>
+      <label>API key <input type="text" value="{{ profile.api_key }}" readonly spellcheck="false" autocomplete="off"></label>
+    </details>
+    {% if profile.id %}<details>
+      <summary>Sửa cấu hình</summary>
+      <form method="post" class="ai-form">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="profile_id" value="{{ profile.id }}">
+        {{ fields(profile.name, profile.endpoint, false, profile.model) }}
+        <button name="action" value="edit">Lưu thay đổi</button>
+      </form>
+    </details>{% endif %}
+  </div>
+</section>
+{% endfor %}
+<script>
+  for (const form of document.querySelectorAll('.ai-form')) {
+    const provider = form.elements.provider;
+    const update = () => {
+      for (const field of form.querySelectorAll('[data-provider]')) {
+        const visible = field.dataset.provider === provider.value;
+        field.hidden = !visible;
+        const input = field.querySelector('input');
+        input.required = visible;
+        input.disabled = !visible;
+      }
+    };
+    provider.addEventListener('change', update);
+    update();
+  }
+</script>
+{% endblock %}

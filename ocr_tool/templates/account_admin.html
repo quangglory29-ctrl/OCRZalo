@@ -1,0 +1,23 @@
+{% extends "account_base.html" %}
+{% block title %}Quản lý tài khoản{% endblock %}
+{% block body %}
+<h1>Quản lý tài khoản</h1>
+<section>
+<h2>Cấp tài khoản tra cứu</h2>
+<form method="post">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <label>Tên đăng nhập <input name="username" required minlength="3" maxlength="40" autocomplete="off"></label>
+  <label>Mật khẩu <input name="password" type="password" required minlength="10" maxlength="128" autocomplete="new-password"></label>
+  <button>Tạo tài khoản</button>
+</form>
+</section>
+<section>
+<h2>Tài khoản hiện có</h2>
+<table><thead><tr><th>Tên đăng nhập</th><th>Quyền</th></tr></thead>
+<tbody>{% for user in users %}<tr><td>{{ user.username }}</td><td>{{ 'Admin' if user.role == 'admin' else 'Tra cứu' }}</td></tr>{% endfor %}</tbody></table>
+</section>
+<section><details><summary>Mã kết nối extension quét ảnh</summary>
+<p>Chỉ cấp mã này cho máy chạy extension quét ảnh. Mã dùng cho API tải ảnh và xem tiến độ lượt.</p>
+<code>{{ scanner_token }}</code>
+</details></section>
+{% endblock %}

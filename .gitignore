@@ -14,3 +14,6 @@
 
 .env
 .env.local
+/ocr_tool/zalo_web_extension/node_modules/
+/ocr_tool/zalo_web_extension/vendor/
+/ocr_tool/scan_accounts.sqlite3*
