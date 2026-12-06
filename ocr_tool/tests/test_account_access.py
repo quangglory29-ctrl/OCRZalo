@@ -63,6 +63,20 @@ class AccountAccessTests(unittest.TestCase):
         self.assertEqual(self.get("/tai-khoan").location, "/dang-nhap")
         self.assertEqual(self.get("/tai-khoan", headers=headers).location, "/dang-nhap")
 
+    def test_expired_login_form_issues_a_fresh_csrf_token(self):
+        old_token = self.csrf("/dang-nhap?page=ocr")
+        self.client.delete_cookie("zalo_scan_session", domain="127.0.0.1")
+        form = {"username": "admin", "password": "admin-test-pass"}
+        rejected = self.post("/dang-nhap?page=ocr", data={**form, "csrf": old_token})
+        self.assertEqual(rejected.status_code, 400)
+        page = rejected.get_data(as_text=True)
+        self.assertIn("Phiên đăng nhập đã thay đổi", page)
+        fresh_token = re.search(r'name="csrf" value="([^"]+)"', page)[1]
+        self.assertNotEqual(fresh_token, old_token)
+        self.assertEqual(self.get("/bot").location, "/dang-nhap")
+        accepted = self.post("/dang-nhap?page=ocr", data={**form, "csrf": fresh_token})
+        self.assertEqual(accepted.location, "/nhan-anh")
+
     def test_full_notices_skip_baseline_and_reserve_once_per_group(self):
         path = "/api/quickcode/full-notices/g123"
         headers = {"Authorization": "Bearer test-scanner"}

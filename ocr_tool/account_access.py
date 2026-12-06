@@ -169,7 +169,9 @@ def install_accounts(app, path=ACCOUNT_DB, *, secure=True, scanner_token=""):
                         return redirect(url_for(destination))
                 session.clear()
             return render_template("account_login.html")
-        check_csrf()
+        if not valid_csrf(request.form.get("csrf", "")):
+            return render_template("account_login.html",
+                                   error="Phiên đăng nhập đã thay đổi. Vui lòng nhập lại thông tin."), 400
         name = request.form.get("username", "").strip().lower()[:40]
         password = request.form.get("password", "")
         now = int(time.time())
