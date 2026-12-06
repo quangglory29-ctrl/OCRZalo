@@ -604,6 +604,45 @@ async function testSourceBindingAndErrorLog() {
   await element('scan').listeners.click();
   assert.match(element('status').textContent, /Zalo đang bận/);
   zaloLockAvailable = true;
+
+  const pendingMarker = '#OCR-051226-NGUYENMANH-XY';
+  await local.set({'scannerBoundary:g44': {
+    invalid: [pendingMarker], work: pendingMarker,
+    pending: {marker: pendingMarker, work: pendingMarker, tailId: 'stale-tail', confirmed: false}
+  }});
+  const recovery = [];
+  context.runInZalo = async (fn, args) => {
+    if (fn.name === 'readChatList') return {chats: [{id: 'g44', name: 'ctv 4'}]};
+    if (fn.name === 'sendScanMarker') {
+      recovery.push(args[2]);
+      assert.equal(args[1], pendingMarker);
+      assert.equal(args[3], true);
+      if (args[2] === 'stale-tail') return {tailChanged: true, blocked: 'Chat đã có tin mới.'};
+      return {sent: true};
+    }
+    if (fn.name === 'readChat') {
+      recovery.push(args[3].checkPhotos ? 'rescan' : 'read');
+      return {photos: [context.photo], tailId: 'new-tail', conversation: 'ctv 4', isGroup: true};
+    }
+    assert.fail('Unexpected Zalo action ' + fn.name);
+  };
+  context.scanQueuedPhotos = async (_run, batch) => {
+    assert.equal(batch.scanBatch, pendingMarker);
+    return {added: 1, duplicates: 0, blank: 0, failures: 0, day: '2026-11-04', progress: 'Đã tải 1/1'};
+  };
+  element('scan-mode').value = 'once';
+  context.Event = Event;
+  element('category').options = [{}];
+  element('category').dispatchEvent = event => element('category').listeners[event.type]?.(event);
+  element('category').value = 'current';
+  element('skip-groups').checked = false;
+  await element('batch').listeners.submit({preventDefault() {}});
+  assert.deepEqual(recovery, ['stale-tail', 'rescan', 'new-tail', 'read']);
+  const recovered = (await local.get('scannerBoundary:g44'))['scannerBoundary:g44'];
+  assert.equal(recovered.last, pendingMarker);
+  assert.equal(recovered.pending, undefined);
+  assert.match(element('batch-status').textContent, /1\/1 chat đã xử lý/);
+
   let elapsed = 0;
   let photoReads = 0;
   context.Date = class extends Date { static now() { return elapsed; } };

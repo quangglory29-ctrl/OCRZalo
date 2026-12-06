@@ -545,8 +545,8 @@ function setupBatchScanner() {
           opened = true;
           if (stopRequested) break;
           const key = 'scannerBoundary:' + target.id;
-          const saved = (await chrome.storage.local.get(key))[key] || {};
-          const snapshot = queued ? saved.pending?.range : null;
+          let saved = (await chrome.storage.local.get(key))[key] || {};
+          const snapshot = queued && saved.pending?.confirmed ? saved.pending.range : null;
           if (queued && saved.pending && !job.marker) {
             job.marker = saved.pending.marker;
             job.work = saved.pending.work;
@@ -557,8 +557,15 @@ function setupBatchScanner() {
                 target.id, job.marker, saved.pending.tailId, true, run.id
               ]);
               job.sent = confirmation.sent;
-              if (!job.sent) throw new Error(confirmation.blocked || confirmation.uncertain || 'Chưa xác nhận được mốc.');
-              await chrome.storage.local.set({[key]: {...saved, pending: {...saved.pending, confirmed: true}}});
+              if (confirmation.tailChanged) {
+                const {pending, ...previous} = saved;
+                saved = {...previous, invalid: [...new Set([...(previous.invalid || []), job.marker])]};
+                await chrome.storage.local.set({[key]: saved});
+                log(label + ' · Chat có tin mới, kiểm tra lại phạm vi trước khi gửi mốc đang chờ.');
+              } else {
+                if (!job.sent) throw new Error(confirmation.blocked || confirmation.uncertain || 'Chưa xác nhận được mốc.');
+                await chrome.storage.local.set({[key]: {...saved, pending: {...saved.pending, confirmed: true}}});
+              }
             }
           }
           const invalid = [...new Set(saved.invalid || [])].filter(marker => marker !== job.marker);
@@ -601,7 +608,6 @@ function setupBatchScanner() {
             job.sent = confirmation.sent;
             if (queued && confirmation.tailChanged) {
               await chrome.storage.local.set({[key]: {invalid: boundary.invalid}});
-              job.marker = job.work = undefined;
             }
             if (!job.sent) throw new Error(confirmation.blocked || confirmation.uncertain || 'Chưa xác nhận được mốc.');
             if (queued) {

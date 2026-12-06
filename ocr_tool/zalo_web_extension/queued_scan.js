@@ -255,7 +255,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         await chrome.storage.session.set({autoScanRuntime: {message: 'Đang chạy lượt quét Zalo…'}});
         if (await runScheduledScan()) {
           delay = Number(autoScan.options['repeat-minutes']) * 60000;
-          message = 'Lượt quét vừa kết thúc.';
+          const status = document.getElementById('batch-status');
+          message = status.className === 'scan-error'
+            ? (status.textContent.split('\n').find(line => line.startsWith('Chưa hoàn tất:')) || status.textContent)
+            : 'Lượt quét vừa kết thúc.';
         }
       } catch (error) {
         message = error.message;

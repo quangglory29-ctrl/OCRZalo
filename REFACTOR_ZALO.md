@@ -74,6 +74,7 @@ Extension tự khoanh lượt bằng hai mốc `#OCR`, lọc ảnh ngay trong Ch
 - Extension 0.7.34 nhận mã gồm 3 chữ cái khi đứng riêng hoặc cạnh nhãn giới thiệu. Server hỗ trợ đối chiếu chính xác các mã đó, kể cả khi mã đứng cuối tên mục QuickCode như `Bắc_á ZFM`.
 - Extension 0.7.35 và server nhận mã có chữ từ 2 ký tự và mã chỉ gồm số từ 3 chữ số. Mã ngắn chỉ cộng khi khớp chính xác.
 - Extension 0.7.36 hỗ trợ đối chiếu trường **Chi nhánh quản lý** khi có mục QuickCode điền tên chi nhánh. Server khớp toàn bộ chuỗi đã bỏ dấu, chuẩn hóa chữ hoa và khoảng trắng. Lượt chỉ có chi nhánh yêu cầu ô mã giới thiệu được xác nhận trống. Nếu nhiều mục trùng hoặc mã và chi nhánh khớp hai mục khác nhau, trang **Caution** ghi lý do và ảnh chờ xem.
+- Extension 0.7.37 quét lại chat khi mốc đang chờ chưa gửi mà Zalo đã có tin mới, rồi gửi mốc dựa trên phạm vi mới. Trạng thái tự quét hiện lỗi của chat nếu lượt chưa hoàn tất.
 
 - Thành viên đã đăng nhập có thể mở **Tài khoản** để xem địa chỉ máy chủ và sao chép mã kết nối extension. Quyền quản lý tài khoản và cấu hình Gemini/GPT vẫn nằm trong trang admin.
 
