@@ -21,7 +21,7 @@ import zalo_ocr
 from zalo_web_intake import intake
 
 
-RESET_PATH = Path(__file__).with_name("bot_count_resets.json")
+RESET_PATH = zalo_ocr.RESULTS_PATH.with_name("bot_count_resets.json")
 VN_TIME = timezone(timedelta(hours=7))
 PAGE_SIZE = 25
 PERIODS = {"today", "yesterday", "week", "month", "last_month", "all"}

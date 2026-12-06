@@ -1,0 +1,12 @@
+**
+!QuickCode.html
+!ocr_tool/
+ocr_tool/**
+!ocr_tool/requirements.txt
+!ocr_tool/*.py
+!ocr_tool/templates/
+ocr_tool/templates/**
+!ocr_tool/templates/*.html
+!ocr_tool/tessdata/
+ocr_tool/tessdata/**
+!ocr_tool/tessdata/*.traineddata

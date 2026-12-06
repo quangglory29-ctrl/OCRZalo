@@ -15,7 +15,7 @@ from gemini_reader import ENDPOINT, GEMINI_URL
 from openai_reader import OPENAI_ENDPOINT, OPENAI_MODEL
 
 
-ACCOUNT_DB = Path(__file__).with_name("scan_accounts.sqlite3")
+ACCOUNT_DB = Path(os.environ.get("SCAN_DATA_DIR", Path(__file__).parent)) / "scan_accounts.sqlite3"
 USERNAME = re.compile(r"[a-z0-9][a-z0-9_.-]{2,39}")
 SCANNER_ENDPOINTS = {"zalo_web_intake.scan_batch_upload", "zalo_web_intake.intake_capabilities",
                      "zalo_web_intake.full_quickcode_notices", "zalo_web_intake.scan_batch_progress"}

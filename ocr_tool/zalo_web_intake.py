@@ -27,7 +27,7 @@ from quickcode_sync import (NOTICE_CYCLE, OCR_KEYS, QUICKCODE, QUICKCODE_ADDRESS
 
 
 intake = Blueprint("zalo_web_intake", __name__)
-DB_PATH = Path(__file__).with_name("anh_zalo.sqlite3")
+DB_PATH = Path(os.environ.get("SCAN_DATA_DIR", Path(__file__).parent)) / "anh_zalo.sqlite3"
 VN_TIME = timezone(timedelta(hours=7))
 IMAGE_TYPES = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp"}
 PAGE_SIZE = 20

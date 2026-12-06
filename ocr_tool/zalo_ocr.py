@@ -27,8 +27,8 @@ from zalo_batches import BatchLedger, load_records, write_records
 
 
 MAX_IMAGE_BYTES = 16 * 1024 * 1024
-RESULTS_PATH = Path(__file__).with_name("ket_qua_ma_gioi_thieu.json")
-BATCHES_PATH = Path(__file__).with_name("luot_quet_zalo.json")
+RESULTS_PATH = Path(os.environ.get("SCAN_DATA_DIR", Path(__file__).parent)) / "ket_qua_ma_gioi_thieu.json"
+BATCHES_PATH = RESULTS_PATH.with_name("luot_quet_zalo.json")
 
 
 def get_update(token):

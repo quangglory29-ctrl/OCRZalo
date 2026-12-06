@@ -3,6 +3,7 @@
 from getpass import getpass
 import logging
 import os
+import signal
 import sqlite3
 import sys
 import webbrowser
@@ -61,8 +62,13 @@ def main():
     origin = os.environ.get("SCAN_SERVER_ORIGIN", "http://127.0.0.1:8765").rstrip("/")
     controller = BotDashboard()
     app = create_app(origin, controller)
-    server = make_server("127.0.0.1", 8765, app, threaded=True)
+    server = make_server(os.environ.get("SCAN_BIND_HOST", "127.0.0.1"), 8765, app, threaded=True)
     stop = Event()
+
+    def terminate(_signal, _frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, terminate)
 
     def work():
         while not stop.is_set():

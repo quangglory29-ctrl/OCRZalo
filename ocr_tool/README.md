@@ -1,5 +1,23 @@
 # OCR cơ bản bằng Python
 
+## Chạy server bằng Docker
+
+Từ thư mục gốc, mở Docker Desktop rồi chạy `docker compose up -d --build`.
+Server nghe ở cổng 8765 trên máy chạy Docker. Với Cloudflare Tunnel chạy trên cùng máy,
+giữ đích `http://127.0.0.1:8765` và đặt `SCAN_SERVER_ORIGIN` trong `ocr_tool/.env`
+bằng địa chỉ HTTPS người dùng mở.
+
+Docker lưu dữ liệu server trong volume `ocr-zalo_ocr-data`. Khi chuyển từ bản chạy
+trực tiếp, dừng server cũ rồi sao lưu và chuyển `QuickCode.json`, cơ sở dữ liệu ảnh
+và cơ sở dữ liệu tài khoản vào volume trước khi bật container. Cơ sở dữ liệu tài
+khoản giữ cả tài khoản, mã kết nối extension và cấu hình AI.
+
+Nếu khởi tạo mới, tạo tài khoản bằng
+`docker compose run --rm ocr python ocr_tool/scan_server.py create-admin admin`.
+Xem trạng thái bằng `docker compose ps`, xem nhật ký bằng `docker compose logs -f ocr`
+và cập nhật bằng `docker compose up -d --build`. Dùng `docker compose down` để dừng và
+giữ dữ liệu. Chrome và extension chạy trên máy quét như trước.
+
 ## Dùng Gemini để đọc mã ảnh Zalo Web
 
 Đặt `GEMINI_API_KEY` trong `ocr_tool/.env` hoặc trong phiên PowerShell chạy backend.

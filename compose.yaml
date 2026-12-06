@@ -1,0 +1,27 @@
+name: ocr-zalo
+
+services:
+  ocr:
+    build: .
+    image: ocr-zalo:local
+    env_file:
+      - path: ./ocr_tool/.env
+        required: false
+    environment:
+      SCAN_BIND_HOST: 0.0.0.0
+      SCAN_DATA_DIR: /data
+    ports:
+      - "127.0.0.1:${OCR_HOST_PORT:-8765}:8765"
+    volumes:
+      - ocr-data:/data
+    restart: unless-stopped
+    stop_grace_period: 60s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/dang-nhap', timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  ocr-data:

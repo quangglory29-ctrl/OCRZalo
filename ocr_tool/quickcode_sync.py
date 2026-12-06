@@ -3,6 +3,7 @@
 from hashlib import sha256
 import json
 from math import isfinite
+import os
 from pathlib import Path
 import re
 import unicodedata
@@ -385,7 +386,7 @@ def web_photo_counter_key(photo_id):
     return json.dumps(["zalo-web", str(photo_id), 0], separators=(",", ":"))
 
 
-QUICKCODE = QuickCodeStore(QUICKCODE_DIR / "QuickCode.json")
+QUICKCODE = QuickCodeStore(Path(os.environ.get("SCAN_DATA_DIR", QUICKCODE_DIR)) / "QuickCode.json")
 
 
 def quickcode_app(store):
