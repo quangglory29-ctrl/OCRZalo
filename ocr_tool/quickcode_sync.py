@@ -5,6 +5,7 @@ import json
 from math import isfinite
 from pathlib import Path
 import re
+import unicodedata
 from threading import Lock, Thread
 from time import time_ns
 from uuid import uuid4
@@ -20,7 +21,7 @@ QUICKCODE_ADDRESS = "http://127.0.0.1:8765"
 OCR_KEYS = "ocr_counted"
 REF_OWNER = "qc_owner"
 NOTICE_CYCLE = "notice_cycle"
-REFERRAL_CODE_FORMAT = re.compile(r"(?=.{4,20}$)[A-Z0-9]+(?:-[A-Z0-9]+)*")
+REFERRAL_CODE_FORMAT = re.compile(r"(?:[A-Z0-9]{3,20}|[A-Z][A-Z0-9]|[0-9][A-Z]|(?=.{4,20}$)[A-Z0-9]+(?:-[A-Z0-9]+)+)")
 CODE_TOKEN = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
 NAME_METADATA = re.compile(r"(?:[0-9]+[CK]|T[0-9]{1,2})", re.IGNORECASE)
 
@@ -28,6 +29,7 @@ NAME_METADATA = re.compile(r"(?:[0-9]+[CK]|T[0-9]{1,2})", re.IGNORECASE)
 def validate_rows(rows):
     if not isinstance(rows, list) or not all(
         isinstance(row, dict) and isinstance(row.get("id"), str) and isinstance(row.get("name"), str)
+        and isinstance(row.get("branchName", ""), str) and len(row.get("branchName", "")) <= 160
         and all(type(row.get(key)) in (int, float) and isfinite(row[key]) for key in ("limit", "used"))
         and isinstance(row.get(OCR_KEYS, []), list)
         and all(isinstance(key, str) for key in row.get(OCR_KEYS, []))
@@ -68,7 +70,7 @@ def owned_ref(fields):
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= 300:
         raise ValueError("Tên mục cần từ 1 đến 300 ký tự.")
     if not isinstance(code, str) or (code.strip() and not REFERRAL_CODE_FORMAT.fullmatch(code.strip().upper())):
-        raise ValueError("Mã cần từ 4 đến 20 ký tự, gồm chữ, số hoặc dấu gạch nối.")
+        raise ValueError("Mã có chữ cần ít nhất 2 ký tự. Mã chỉ gồm số cần ít nhất 3 chữ số. Tối đa 20 ký tự.")
     values = {}
     for field, minimum in (("limit", 1), ("used", 0)):
         raw = fields.get(field, 0 if field == "used" else None)
@@ -238,19 +240,61 @@ class QuickCodeStore:
                 write_records(self.path, rows)
             return confirmed
 
+    def count_photo_branch(self, branch, record_id, codes, photo_id):
+        key = web_photo_counter_key(photo_id)
+        with self.lock:
+            rows = self.read()
+            matches = branch_referral_index(rows).get(branch, [])
+            if len(matches) != 1 or matches[0]["id"] != record_id:
+                return False
+            index = reverse_referral_index(rows)
+            if any([row["id"] for row in index.get(code, [])] != [record_id] for code in codes):
+                return False
+            row = matches[0]
+            keys = row.setdefault(OCR_KEYS, [])
+            if key not in keys:
+                keys.append(key)
+                row["used"] += 1
+                write_records(self.path, rows)
+            return True
+
+
+def normalize_branch(value):
+    folded = unicodedata.normalize("NFD", value.casefold()).replace("đ", "d")
+    return " ".join("".join(c for c in folded if not unicodedata.combining(c)).split())
+
+
+def branch_referral_index(rows):
+    index = {}
+    for row in rows:
+        branch = normalize_branch(row.get("branchName", ""))
+        if branch:
+            index.setdefault(branch, []).append(row)
+    return index
+
 
 def reverse_referral_index(rows):
     """Lấy mã từ tên mục và lastCode, bỏ ký hiệu số lượng, giá và tháng."""
     index = {}
     for row in rows:
-        tokens = [token for token in CODE_TOKEN.findall(row["name"])
+        name = "" if row.get("branchName", "").strip() else row["name"]
+        tokens = [token for token in CODE_TOKEN.findall(name)
                   if REFERRAL_CODE_FORMAT.fullmatch(token.upper()) and not NAME_METADATA.fullmatch(token)]
-        codes = {token.upper() for token in tokens if any(char.isdigit() for char in token)}
+        codes = {token.upper() for token in tokens if len(token) >= 4 and any(char.isdigit() for char in token)}
         if not codes:
             # Mã chỉ gồm chữ trong tên được viết in hoa, ví dụ mã Shopee.
             letters = {token for token in tokens if re.fullmatch(r"[A-Z]{6,20}", token)}
             if len(letters) == 1:
                 codes.update(letters)
+            else:
+                name = name.strip()
+                short_with_digits = {token.upper() for token in tokens if len(token) <= 3 and any(c.isdigit() for c in token)}
+                if len(short_with_digits) == 1:
+                    codes.update(short_with_digits)
+                elif not short_with_digits:
+                    short_letters = re.search(r"(?<![\w-])[A-Z]{2,5}$", name)
+                    if short_letters:
+                        codes.add(short_letters[0])
         last_code = row.get("lastCode")
         if isinstance(last_code, str) and REFERRAL_CODE_FORMAT.fullmatch(last_code.strip().upper()):
             codes.add(last_code.strip().upper())
@@ -261,8 +305,13 @@ def reverse_referral_index(rows):
 
 def matches_referral(row, code):
     pattern = re.compile(rf"(?<![A-Za-z0-9]){re.escape(code)}(?![A-Za-z0-9])", re.IGNORECASE)
-    return any(isinstance(value, str) and pattern.search(value)
-               for value in (row["name"], row.get("lastCode")))
+    return any(isinstance(value, str) and pattern.search(value) for value in referral_fields(row))
+
+
+def referral_fields(row):
+    if row.get("branchName", "").strip():
+        return (row.get("lastCode"),)
+    return (row["name"], row.get("lastCode"))
 
 
 def edit_distance(left, right):
@@ -318,7 +367,7 @@ def matching_rows(rows, code, strict=True):
         return []
     candidates = []
     for row in rows:
-        tokens = {token.upper() for value in (row["name"], row.get("lastCode"))
+        tokens = {token.upper() for value in referral_fields(row)
                   if isinstance(value, str)
                   for token in CODE_TOKEN.findall(value)}
         for token in tokens:
@@ -361,6 +410,8 @@ def quickcode_app(store):
                 navigation += ('<a href="/bot">Điều khiển bot</a><a href="/admin/tai-khoan">Tài khoản</a>'
                                '<a href="/admin/nhat-ky">Nhật ký</a>'
                                '<a href="/admin/tich-hop">Tích hợp</a>')
+            else:
+                navigation += f'<a href="{url_for("member_account")}">Tài khoản</a>'
             navigation += '<a href="/dang-xuat">Đăng xuất</a></nav>'
             return body.replace("<body>", f"<body {attrs}>" + navigation, 1)
         return send_file(QUICKCODE_DIR / "QuickCode.html", max_age=0)

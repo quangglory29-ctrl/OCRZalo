@@ -3,7 +3,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from quickcode_sync import QUICKCODE_ADDRESS, QuickCodeStore, quickcode_app
+from quickcode_sync import QUICKCODE_ADDRESS, REFERRAL_CODE_FORMAT, QuickCodeStore, quickcode_app
 from zalo_batches import load_records, write_records
 import zalo_ocr
 
@@ -13,6 +13,28 @@ def row(id, name, used=0, last_code=""):
 
 
 class QuickCodeSyncTests(unittest.TestCase):
+    def test_matches_short_letter_code_in_quickcode_name_exactly(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "QuickCode.json"
+            write_records(path, [row("1", "Bắc_á ZFM"), row("2", "ZFM giao dịch")])
+            store = QuickCodeStore(path)
+            self.assertEqual(store.count_photo_codes(["ZFN"], 1), set())
+            self.assertEqual(store.count_photo_codes(["ZFM"], 2), {"ZFM"})
+            self.assertEqual(store.count_photo_codes(["ZFM"], 2), {"ZFM"})
+            self.assertEqual([item["used"] for item in store.read()], [1, 0])
+
+    def test_short_codes_require_two_characters_with_letters_or_three_digits(self):
+        for code in ("AB", "A2", "2A", "007", "ABCD", "AB12", "AC-46"):
+            self.assertIsNotNone(REFERRAL_CODE_FORMAT.fullmatch(code), code)
+        for code in ("A", "7", "07", "12", "A-2"):
+            self.assertIsNone(REFERRAL_CODE_FORMAT.fullmatch(code), code)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "QuickCode.json"
+            write_records(path, [row("1", "Bắc A2 50c T12"), row("2", "SHB 007 20c"), row("3", "Bắc AB")])
+            store = QuickCodeStore(path)
+            self.assertEqual(store.count_photo_codes(["A3", "008", "AC"], 1), set())
+            self.assertEqual(store.count_photo_codes(["A2", "007", "AB"], 2), {"A2", "007", "AB"})
+
     def test_matching_setting_persists_and_near_match_never_guesses_a_tie(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "QuickCode.json"

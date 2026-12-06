@@ -962,10 +962,16 @@ async function scanPreview() {
   try {
     log('Bắt đầu quét ' + batch.photos.length + ' ảnh của ' + batch.sender + ' trong ' + batch.conversation + '.');
     await checkOcrPage();
-    const result = await scanPhotos(queued ? {id: crypto.randomUUID()} : {}, batch, status);
+    const run = queued ? {id: crypto.randomUUID()} : {};
+    if (queued && typeof retryQueuedUploads === 'function') {
+      const resent = await retryQueuedUploads(run);
+      if (resent) log('Đã gửi lại ' + resent + ' ảnh từ lượt trước.');
+    }
+    const result = await scanPhotos(run, batch, status);
     setResultDay(result.day);
     status.textContent = (queued
-      ? result.progress + ' · ' + result.added + ' ảnh mới vào hàng đợi · ' + result.failures + ' ảnh lỗi. Xem tiến độ ở Trạng thái dữ liệu trên máy chủ.'
+      ? result.progress + ' · ' + result.added + ' ảnh mới vào hàng đợi · ' + result.failures + ' ảnh lỗi.'
+        + (result.deferred ? ' ' + result.deferred + ' ảnh chờ gửi lại ở lượt sau.' : '')
       : photoSummary(result) + ' Bấm Số liệu OCR và QuickCode để xem bằng chứng.')
       + (result.firstError ? ' Lỗi đầu tiên — ' + result.firstError : '');
     log(status.textContent);

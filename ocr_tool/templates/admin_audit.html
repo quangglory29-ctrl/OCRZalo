@@ -1,52 +1,284 @@
 {% extends "account_base.html" %}
+{% from "ocr_sources.html" import source_results %}
 {% block title %}Nhật ký xử lý{% endblock %}
+{% block head %}
+<style>
+  .page-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .page-head p { margin: 2px 0 0; color: var(--muted); font-size: 14px; }
+  .jump-nav { margin: 0 0 18px; }
+  .section-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+  .section-head h2 { margin: 0; }
+  .batch-pill {
+    display: inline-block;
+    background: var(--brand-soft);
+    color: var(--brand-d);
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-family: Consolas, ui-monospace, monospace;
+    font-size: 12.5px;
+    font-weight: 700;
+    text-decoration: none;
+  }
+  .batch-pill:hover { background: #99f6e4; color: var(--brand-d); }
+  .sub-meta { font-size: 12.5px; color: var(--muted); margin-top: 3px; }
+  .err-text { color: var(--err); font-size: 12.5px; font-weight: 600; margin-top: 4px; }
+  .job-detail-row td { background: #f8fafc; padding-top: 6px; padding-bottom: 12px; }
+  .flag-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 10px; }
+  .flag-chip {
+    display: inline-flex;
+    padding: 2px 9px;
+    border-radius: 8px;
+    background: #fff;
+    border: 1px solid var(--line);
+    font-size: 12px;
+    color: #334155;
+  }
+  .search-input { width: min(360px, 100%); }
+</style>
+{% endblock %}
 {% block body %}
 {% set states = {'queued':'Chờ Gemini', 'syncing':'Chờ đối chiếu', 'counted':'Đã cộng QuickCode', 'unmatched':'Không khớp QuickCode', 'no_code':'Không thấy mã', 'needs_review':'Cần kiểm tra', 'failed':'Lỗi', 'claimed':'Máy quét đang xử lý', 'sent':'Zalo đã hiện tin gửi', 'uncertain':'Chưa xác nhận gửi', 'received':'Đã lưu ảnh', 'upload_rejected':'Ảnh bị từ chối', 'gemini_requested':'Đã bắt đầu gọi Gemini', 'gemini_read':'Gemini đã trả mã', 'retry':'Sẽ thử lại', 'notice_claimed':'Máy quét nhận việc gửi', 'notice_release':'Chưa gửi, có thể thử lại', 'notice_sent':'Zalo đã hiện tin gửi', 'notice_uncertain':'Chưa xác nhận gửi'} %}
-<h1>Nhật ký xử lý</h1>
+{% set state_classes = {'counted':'badge-ok', 'sent':'badge-ok', 'notice_sent':'badge-ok', 'gemini_read':'badge-ok', 'received':'badge-info', 'queued':'badge-info', 'syncing':'badge-info', 'claimed':'badge-info', 'gemini_requested':'badge-info', 'notice_claimed':'badge-info', 'needs_review':'badge-warn', 'unmatched':'badge-warn', 'uncertain':'badge-warn', 'notice_uncertain':'badge-warn', 'retry':'badge-warn', 'notice_release':'badge-warn', 'failed':'badge-err', 'upload_rejected':'badge-err'} %}
+
+<div class="page-head">
+  <div>
+    <h1>Nhật ký xử lý</h1>
+    <p>Theo dõi tiến độ lượt quét, hàng đợi ảnh OCR, thông báo Zalo và sự kiện hệ thống.</p>
+  </div>
+  <a class="btn-ghost" href="{{ url_for('.caution') }}">⚠ Caution · Kết quả cần chú ý</a>
+</div>
+
+<nav class="tabs jump-nav" aria-label="Kết quả OCR">
+  <a class="tab" href="#batches">Tiến độ lượt</a>
+  <a class="tab" href="#gaps">Ảnh chưa nhận</a>
+  <a class="tab" href="#jobs">Ảnh đã nhận &amp; đầu ra gốc</a>
+  <a class="tab" href="#notices">Thông báo Zalo</a>
+  <a class="tab" href="#events">Sự kiện mới nhất</a>
+</nav>
+
 {% macro pager(section, title) %}
   {% set page = pages[section] %}
   {% if page.prev or page.next %}
-    <nav aria-label="{{ title }}">
+    <nav class="pager" aria-label="{{ title }}">
       {% if page.prev %}<a href="{{ page.prev }}">‹ Trang trước</a>{% endif %}
       <span>Trang {{ page.number }}</span>
       {% if page.next %}<a href="{{ page.next }}">Trang sau ›</a>{% endif %}
     </nav>
   {% endif %}
 {% endmacro %}
-<section><form method="get">
-  <label>Mốc quét hoặc ID nhóm <input name="q" value="{{ subject }}" maxlength="100"></label>
-  <button>Lọc nhật ký</button>
-  {% if subject %}<a href="{{ url_for('.admin_audit') }}">Bỏ lọc</a>{% endif %}
-</form></section>
+
+<section>
+  <form class="filter-bar" method="get">
+    <label>Mốc quét hoặc ID nhóm
+      <input class="search-input" name="q" value="{{ subject }}" maxlength="100" placeholder="Ví dụ: #OCR-... hoặc ID nhóm">
+    </label>
+    <button>Lọc nhật ký</button>
+    {% if subject %}<a class="btn-ghost" href="{{ url_for('.admin_audit') }}">Bỏ lọc</a>{% endif %}
+  </form>
+</section>
+
+<section id="batches">
+  <div class="section-head">
+    <h2>Tiến độ từng lượt</h2>
+    <span class="badge">{{ batches|length }} mục</span>
+  </div>
+  {% set phases = {'filtering':'Đang lọc', 'uploading':'Đang gửi', 'submitted':'Đã gửi xong', 'interrupted':'Gián đoạn'} %}
+  {% set phase_classes = {'submitted':'badge-ok', 'filtering':'badge-info', 'uploading':'badge-info', 'interrupted':'badge-err'} %}
+  <div class="table-scroll">
+    <table>
+      <thead><tr><th>Mốc</th><th>Đã lọc / phát hiện</th><th>Đã chọn</th><th>Server đã nhận</th><th>Cập nhật</th></tr></thead>
+      <tbody>
+      {% for batch in batches %}
+        <tr>
+          <td><a class="batch-pill" href="{{ url_for('.admin_audit', q=batch.batch) }}">{{ batch.batch }}</a></td>
+          <td><strong>{{ batch.filtered }}</strong> / {{ batch.total }}</td>
+          <td>{{ batch.selected }}</td>
+          <td>{{ batch.received }}</td>
+          <td>
+            <span class="badge {{ phase_classes.get(batch.phase, '') }}">{{ phases.get(batch.phase, batch.phase) }}</span>
+            <div class="sub-meta">{{ batch.updated[:19]|replace('T', ' ') }}</div>
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="5"><div class="empty-state">Chưa có tiến độ lượt quét.</div></td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {{ pager('batches', 'Trang tiến độ lượt quét') }}
+</section>
+
+<section id="gaps">
+  <div class="section-head">
+    <h2>Ảnh phát hiện nhưng server chưa nhận</h2>
+    <span class="badge">{{ gaps|length }} mục</span>
+  </div>
+  {% set stages = {'filtered':'Bộ lọc OCR đã loại', 'image_error':'Không tải được ảnh Zalo', 'ocr_error':'Lỗi đọc OCR trên máy khách', 'pending_upload':'Đã chọn, chưa có xác nhận nhận ảnh', 'upload_failed':'Gửi lỗi · chờ lượt sau'} %}
+  {% set stage_classes = {'filtered':'', 'image_error':'badge-err', 'ocr_error':'badge-err', 'pending_upload':'badge-warn', 'upload_failed':'badge-err'} %}
+  <div class="table-scroll">
+    <table>
+      <thead><tr><th>Mốc</th><th>Vị trí trong lượt</th><th>ID ảnh Zalo</th><th>Trạng thái</th></tr></thead>
+      <tbody>
+      {% for gap in gaps %}
+        <tr>
+          <td><a class="batch-pill" href="{{ url_for('.admin_audit', q=gap.batch) }}">{{ gap.batch }}</a></td>
+          <td>{{ gap.position }}</td>
+          <td><code>{{ gap.source_id }}</code></td>
+          <td><span class="badge {{ stage_classes.get(gap.stage, '') }}">{{ stages.get(gap.stage, gap.stage) }}</span>
+            {% if gap.raw_ocr is not none %}<details><summary>Văn bản gốc · OCR máy khách</summary>
+              <pre style="white-space: pre-wrap; overflow-wrap: anywhere"><code>{{ gap.raw_ocr or 'OCR trả văn bản rỗng.' }}</code></pre>
+            </details>{% endif %}
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="4"><div class="empty-state">Chưa có chi tiết ảnh bị bỏ qua hoặc chưa gửi từ máy quét.</div></td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {{ pager('gaps', 'Trang ảnh chưa nhận') }}
+</section>
+
 <section id="jobs">
-  <h2>Ảnh đã nhận</h2>
-  <table><thead><tr><th>Lượt / ảnh</th><th>Người gửi / chat</th><th>Dung lượng</th><th>Mã</th><th>Trạng thái</th></tr></thead>
-  <tbody>{% for job in jobs %}<tr>
-    <td><a href="{{ url_for('.admin_audit', q=job.batch) }}">{{ job.batch }}</a><br>
-      {% if job.bytes %}<a href="{{ url_for('.evidence', photo_id=job.photo_id) }}">Ảnh #{{ job.photo_id }}</a>
-      {% else %}Ảnh #{{ job.photo_id }} đã xóa{% endif %}<br><code>{{ job.source_id }}</code></td>
-    <td>{{ job.sender }}<br>{{ job.conversation }}</td><td>{{ (job.bytes / 1024)|round(1) }} KiB</td>
-    <td>{{ job.code or '—' }}</td><td>{{ states.get(job.state, job.state) }}{% if job.error %}<br>{{ job.error }}{% endif %}
-      {% if job.attempts %}<br>Lỗi liên tiếp: {{ job.attempts }}{% endif %}</td>
-  </tr>{% else %}<tr><td colspan="5">Chưa có ảnh phù hợp.</td></tr>{% endfor %}</tbody></table>
+  <div class="section-head">
+    <h2>Ảnh đã nhận</h2>
+    <span class="badge">{{ jobs|length }} mục</span>
+  </div>
+  <div class="table-scroll">
+    <table>
+      <thead><tr><th>Lượt / ảnh</th><th>Người gửi / chat</th><th>Dung lượng</th><th>Mã</th><th>Trạng thái</th></tr></thead>
+      <tbody>
+      {% for job in jobs %}
+        <tr>
+          <td>
+            <a class="batch-pill" href="{{ url_for('.admin_audit', q=job.batch) }}">{{ job.batch }}</a>
+            <div class="sub-meta">
+              {% if job.bytes %}<a href="{{ url_for('.evidence', photo_id=job.photo_id) }}" target="_blank" rel="noopener">Ảnh #{{ job.photo_id }} ↗</a>
+              {% else %}Ảnh #{{ job.photo_id }} đã xóa{% endif %}
+            </div>
+            <div class="sub-meta"><code>{{ job.source_id }}</code></div>
+          </td>
+          <td>
+            <strong>{{ job.sender }}</strong>
+            <div class="sub-meta">{{ job.conversation }}</div>
+          </td>
+          <td>{{ (job.bytes / 1024)|round(1) }} KiB</td>
+          <td>
+            {% if job.branch_name %}<div>Chi nhánh · {{ job.branch_name }}</div>{% endif %}
+            {% if job.codes %}
+              <code>{{ job.codes|join(', ') }}</code>
+            {% elif job.code %}
+              <code>{{ job.code }}</code>
+            {% else %}
+              <span class="muted">—</span>
+            {% endif %}
+          </td>
+          <td>
+            <span class="badge {{ state_classes.get(job.state, '') }}">{{ states.get(job.state, job.state) }}</span>
+            {% if job.error %}<div class="err-text">{{ job.error }}</div>{% endif %}
+            {% if job.attempts %}<div class="sub-meta">Lỗi liên tiếp: {{ job.attempts }}</div>{% endif %}
+          </td>
+        </tr>
+        <tr class="job-detail-row">
+          <td colspan="5">
+            <details>
+              <summary>Kết quả và đầu ra gốc · {{ 'Khớp chính xác' if job.matching == 'strict' else 'Khớp mềm' }}</summary>
+              {% if job.flags %}
+                <div class="flag-list">
+                  {% for flag in job.flags %}<span class="flag-chip">{{ flag }}</span>{% endfor %}
+                </div>
+              {% endif %}
+              {% if job.sources %}
+                <div class="table-scroll">{{ source_results(job.sources) }}</div>
+              {% else %}
+                <p class="muted">Chưa có kết quả theo nguồn.</p>
+              {% endif %}
+              {% if job.raw_ocr is not none %}
+                <details><summary>Văn bản gốc · OCR máy khách</summary>
+                  <pre style="white-space: pre-wrap; overflow-wrap: anywhere"><code>{{ job.raw_ocr or 'OCR trả văn bản rỗng.' }}</code></pre>
+                </details>
+              {% endif %}
+              {% for source in job.sources if source.raw is defined %}
+                <details><summary>Phản hồi gốc · {{ source.name }}</summary>
+                  <pre style="white-space: pre-wrap; overflow-wrap: anywhere"><code>{{ source.raw }}</code></pre>
+                </details>
+              {% endfor %}
+              {% if job.raw_ocr is none and not job.sources|selectattr('raw', 'defined')|list %}
+                <p class="muted">Ảnh này chưa có đầu ra gốc trong nhật ký.</p>
+              {% endif %}
+            </details>
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="5"><div class="empty-state">Chưa có ảnh phù hợp.</div></td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
   {{ pager('jobs', 'Trang ảnh đã nhận') }}
 </section>
+
 <section id="notices">
-  <h2>Thông báo gửi nhóm Zalo</h2>
-  <table><thead><tr><th>Nhóm</th><th>ID mục QuickCode</th><th>Trạng thái</th></tr></thead>
-  <tbody>{% for notice in notices %}<tr>
-    <td><a href="{{ url_for('.admin_audit', q=notice.chat_id) }}">{{ notice.chat_id }}</a></td>
-    <td>{{ notice.record_id }}</td><td>{{ states.get(notice.state, notice.state) }}</td>
-  </tr>{% else %}<tr><td colspan="3">Chưa có thông báo phù hợp.</td></tr>{% endfor %}</tbody></table>
+  <div class="section-head">
+    <h2>Thông báo gửi nhóm Zalo</h2>
+    <span class="badge">{{ notices|length }} mục</span>
+  </div>
+  <div class="table-scroll">
+    <table>
+      <thead><tr><th>Nhóm</th><th>ID mục QuickCode</th><th>Trạng thái</th></tr></thead>
+      <tbody>
+      {% for notice in notices %}
+        <tr>
+          <td><a class="batch-pill" href="{{ url_for('.admin_audit', q=notice.chat_id) }}">{{ notice.chat_id }}</a></td>
+          <td><code>{{ notice.record_id }}</code></td>
+          <td><span class="badge {{ state_classes.get(notice.state, '') }}">{{ states.get(notice.state, notice.state) }}</span></td>
+        </tr>
+      {% else %}
+        <tr><td colspan="3"><div class="empty-state">Chưa có thông báo phù hợp.</div></td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
   {{ pager('notices', 'Trang thông báo Zalo') }}
 </section>
+
 <section id="events">
-  <h2>Sự kiện mới nhất</h2>
-  <table><thead><tr><th>Giờ Việt Nam</th><th>Lượt hoặc nhóm</th><th>Mục</th><th>Sự kiện</th><th>Chi tiết</th></tr></thead>
-  <tbody>{% for event in events %}<tr>
-    <td>{{ event.happened[:19]|replace('T', ' ') }}</td><td><a href="{{ url_for('.admin_audit', q=event.subject) }}">{{ event.subject }}</a></td>
-    <td>{{ event.item }}</td><td>{{ {'images_deleted': 'Xóa tệp ảnh', 'ocr_records_deleted': 'Xóa dữ liệu OCR', 'gemini_result': 'Kết quả Gemini'}.get(event.kind, states.get(event.kind, event.kind)) }}</td><td>{{ event.detail }}</td>
-  </tr>{% else %}<tr><td colspan="5">Chưa có sự kiện phù hợp.</td></tr>{% endfor %}</tbody></table>
+  <div class="section-head">
+    <h2>Sự kiện mới nhất</h2>
+    <span class="badge">{{ events|length }} mục</span>
+  </div>
+  <div class="table-scroll">
+    <table>
+      <thead><tr><th>Giờ Việt Nam</th><th>Lượt hoặc nhóm</th><th>Mục</th><th>Sự kiện</th><th>Chi tiết</th></tr></thead>
+      <tbody>
+      {% for event in events %}
+        <tr>
+          <td style="white-space:nowrap">{{ event.happened[:19]|replace('T', ' ') }}</td>
+          <td><a class="batch-pill" href="{{ url_for('.admin_audit', q=event.subject) }}">{{ event.subject }}</a></td>
+          <td>{{ event.item }}</td>
+          <td><span class="badge {{ state_classes.get(event.kind, '') }}">{{ {'images_deleted': 'Xóa tệp ảnh', 'ocr_records_deleted': 'Xóa dữ liệu OCR', 'gemini_result': 'Mã ứng viên từ các nguồn'}.get(event.kind, states.get(event.kind, event.kind)) }}</span></td>
+          <td>{{ event.detail }}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="5"><div class="empty-state">Chưa có sự kiện phù hợp.</div></td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
   {{ pager('events', 'Trang sự kiện xử lý') }}
 </section>
 {% endblock %}

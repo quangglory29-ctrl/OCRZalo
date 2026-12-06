@@ -64,6 +64,19 @@ Extension tự khoanh lượt bằng hai mốc `#OCR`, lọc ảnh ngay trong Ch
 
 - Extension 0.7.30 dùng kết quả Tesseract sau khi lọc ảnh để lấy thêm mã ứng viên. Server đối chiếu OCR máy khách cùng Gemini và GPT, cả khi đọc ngược. Quét thường và đọc ngược mềm thử khớp chính xác trước rồi khớp gần đúng. Caution hiển thị nguồn OCR nếu ảnh cần xem lại. Mỗi mục QuickCode chỉ được cộng một lần cho cùng ảnh trong lượt.
 
+- Admin mở **Nhật ký** và lọc theo mốc để xem ứng viên, lỗi và kết quả đối chiếu của từng cấu hình Gemini/GPT và OCR máy khách. Extension 0.7.31 gửi thêm vị trí và ID ảnh đã phát hiện nhưng bị bộ lọc loại, lỗi tải/đọc OCR hoặc chưa được server xác nhận. Nhật ký tiến độ ghi số ảnh đã phát hiện, đã lọc, đã chọn và đã nhận.
+- Trang **Tra mã OCR** có mục **Caution** theo ngày với các bộ lọc lỗi, chưa chắc chắn, không khớp và không đọc ra mã. Thành viên có thể mở ảnh, thêm ảnh, sửa mã và thử đồng bộ trên trang OCR như admin.
+
+- Nhật ký admin lưu tối đa 4.000 ký tự đầu ra mỗi nguồn để so sánh với mã ứng viên. Extension 0.7.32 lưu văn bản Tesseract cho ảnh đã gửi và ảnh bị bộ lọc loại. Server ghi nội dung trả về của Gemini/GPT từ lần gọi có sẵn, kể cả nội dung sai định dạng nếu API có trả về văn bản.
+
+- Extension 0.7.33 giữ ảnh đã qua OCR nhưng gửi lỗi trong bộ nhớ của Chrome và gửi lại vào đầu lượt sau theo đúng mốc gốc. Ảnh được xóa khỏi hàng đợi khi server xác nhận nhận. Nhật ký admin hiện trạng thái ảnh chờ gửi lại.
+
+- Extension 0.7.34 nhận mã gồm 3 chữ cái khi đứng riêng hoặc cạnh nhãn giới thiệu. Server hỗ trợ đối chiếu chính xác các mã đó, kể cả khi mã đứng cuối tên mục QuickCode như `Bắc_á ZFM`.
+- Extension 0.7.35 và server nhận mã có chữ từ 2 ký tự và mã chỉ gồm số từ 3 chữ số. Mã ngắn chỉ cộng khi khớp chính xác.
+- Extension 0.7.36 hỗ trợ đối chiếu trường **Chi nhánh quản lý** khi có mục QuickCode điền tên chi nhánh. Server khớp toàn bộ chuỗi đã bỏ dấu, chuẩn hóa chữ hoa và khoảng trắng. Lượt chỉ có chi nhánh yêu cầu ô mã giới thiệu được xác nhận trống. Nếu nhiều mục trùng hoặc mã và chi nhánh khớp hai mục khác nhau, trang **Caution** ghi lý do và ảnh chờ xem.
+
+- Thành viên đã đăng nhập có thể mở **Tài khoản** để xem địa chỉ máy chủ và sao chép mã kết nối extension. Quyền quản lý tài khoản và cấu hình Gemini/GPT vẫn nằm trong trang admin.
+
 ## Chạy thử
 
 1. Trong `ocr_tool/zalo_web_extension`, chạy `npm ci` và `npm run build`. Nạp lại thư mục extension đã build trong Chrome. Tesseract, WebAssembly và dữ liệu ngôn ngữ đi kèm extension.

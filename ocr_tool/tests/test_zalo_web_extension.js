@@ -585,6 +585,7 @@ async function testSourceBindingAndErrorLog() {
     assert.equal(batch.photos[0].id, 'manual-1');
     return {added: 1, failures: 0, day: '2026-11-04', progress: 'Đã tải 1/1'};
   };
+  context.retryQueuedUploads = async () => 0;
   vm.runInContext("preview = {photos: [photo], markers: ['old', '#OCR-051226-ZALO-AB']};", context);
   await element('scan').listeners.click();
   assert.doesNotMatch(element('status').textContent, /1 ảnh mới vào hàng đợi/);
@@ -1062,6 +1063,19 @@ async function testLocalReferralFilter() {
   assert.equal(context.mightHaveReferral('K380', 94), true);
   assert.equal(context.mightHaveReferral('Văn bản ảnh bị mờ', 45), true);
   assert.equal(context.mightHaveReferral('Hình ảnh sản phẩm', 95), false);
+  const branchText = 'Chi nhánh quản lý\nPVcomBank Hoàng Văn Thụ';
+  assert.equal(context.mightHaveReferral(branchText, 95, false), false);
+  assert.equal(context.mightHaveReferral(branchText, 95, true), true);
+  assert.equal(context.mightHaveReferral('ZFM', 95), true);
+  for (const text of ['ZFM', 'Mã giới thiệu: ZFM', 'Mã giới thiệu\n\n zfm']) {
+    assert.deepEqual(Array.from(context.localReferralCodes(text)), ['ZFM']);
+  }
+  for (const code of ['AB', 'A2', '2A', '007']) {
+    assert.equal(context.mightHaveReferral(code, 95), true);
+    assert.deepEqual(Array.from(context.localReferralCodes('Mã giới thiệu: ' + code)), [code]);
+  }
+  assert.equal(context.mightHaveReferral('12', 95), false);
+  assert.deepEqual(Array.from(context.localReferralCodes('Mã giới thiệu: 12')), []);
   assert.deepEqual(Array.from(context.localReferralCodes(
     'K380\nThông tin người giới thiệu (nếu có): 090 643 1755\nSố tài khoản 1234567890\nfoo123@mail.test\nhttps://example.test/ZZ123'
   )), ['0906431755', 'K380']);
@@ -1083,6 +1097,53 @@ async function testLocalReferralFilter() {
   reply = () => new Response('{"queued_upload":true}');
   await context.requireScanServer();
   assert.equal(fields.get('server-controls').inert, false, 'Unlock again after reconnecting');
+  const originalFetch = context.fetch;
+  const origin = 'https://ocr.example.test';
+  const batch = '#OCR-051226-ZALO-AB';
+  const route = origin + '/api/scan-batches/' + encodeURIComponent(batch);
+  const photos = ['photo1', 'photo2'].map(id => ({id, sent: '2026-12-05T10:00'}));
+  const entries = new Map();
+  for (const photo of photos) {
+    const key = [origin, batch, photo.id];
+    entries.set(JSON.stringify(key), {key, blob: new Blob(['cached photo']), metadata: {zalo_photo_id: photo.id}});
+  }
+  context.FormData = FormData;
+  context.IDBKeyRange = {bound() {}};
+  context.scanStore = async (mode, operation) => {
+    const result = operation({
+      get: key => entries.get(JSON.stringify(key)),
+      delete: key => entries.delete(JSON.stringify(key)),
+      getAllKeys: () => [...entries.values()].map(entry => entry.key),
+      openCursor: () => ({result: null})
+    });
+    result?.onsuccess?.();
+    return result;
+  };
+  const uploads = [], updates = [];
+  context.fetch = async (url, options) => {
+    if (url === route + '/progress') {
+      updates.push(JSON.parse(options.body));
+      return new Response(null, {status: 204});
+    }
+    assert.equal(url, route);
+    if (options.method !== 'POST') return Response.json({photos: []});
+    const ids = JSON.parse(options.body.get('manifest')).map(item => item.zalo_photo_id);
+    uploads.push(ids);
+    return Response.json({photos: ids.map(id => ({source_id: id,
+      status: id === 'photo2' && uploads.length === 1 ? 503 : 202}))});
+  };
+  const run = {};
+  const first = await context.scanQueuedPhotos(run, {scanBatch: batch, photos}, {});
+  assert.equal(first.added, 1);
+  assert.equal(first.deferred, 1);
+  assert.equal(first.failures, 0);
+  assert.equal(entries.size, 1);
+  assert.equal(updates.at(-1).gaps[0].stage, 'upload_failed');
+  assert.equal(await context.retryQueuedUploads(run), 0, 'Do not retry again in the same scan');
+  assert.equal(await context.retryQueuedUploads({}), 1);
+  assert.deepEqual(uploads, [['photo1', 'photo2'], ['photo2']]);
+  assert.equal(entries.size, 0);
+  context.fetch = originalFetch;
   const category = context.document.getElementById('category');
   category.value = 'current';
   category.options = [{}];

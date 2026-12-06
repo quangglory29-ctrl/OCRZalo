@@ -1,0 +1,29 @@
+{% extends "account_base.html" %}
+{% block title %}Tài khoản{% endblock %}
+{% block body %}
+<h1>Tài khoản</h1>
+<p>{{ g.auth_user.username }}</p>
+<section>
+  <h2>Kết nối extension quét ảnh</h2>
+  <p>Trong extension, mở <strong>Kết nối máy chủ</strong>, điền địa chỉ và mã bên dưới rồi bấm <strong>Lưu và kiểm tra kết nối</strong>.</p>
+  <p>Địa chỉ máy chủ <code id="scanner-origin">Dùng địa chỉ của trang đang mở</code></p>
+  <label for="scanner-token">Mã kết nối máy quét</label>
+  <input id="scanner-token" type="text" value="{{ scanner_token }}" readonly size="44" spellcheck="false" autocomplete="off">
+  <button id="copy-scanner-token" type="button">Sao chép mã</button>
+  <p id="scanner-copy-status" role="status"></p>
+</section>
+<script>
+  document.getElementById('scanner-origin').textContent = window.location.origin;
+  const token = document.getElementById('scanner-token');
+  const status = document.getElementById('scanner-copy-status');
+  document.getElementById('copy-scanner-token').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(token.value);
+      status.textContent = 'Đã sao chép mã.';
+    } catch {
+      token.select();
+      status.textContent = 'Đã chọn mã. Nhấn Ctrl+C để sao chép.';
+    }
+  });
+</script>
+{% endblock %}

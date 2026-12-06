@@ -1,0 +1,14 @@
+{% macro source_results(sources) %}
+<table>
+  <thead><tr><th>Nguồn đọc</th><th>Mã ứng viên</th><th>Đối chiếu</th></tr></thead>
+  <tbody>{% for source in sources %}
+    <tr><td>{{ source.name }}</td><td><code>{{ source.codes|join(', ') or '—' }}</code>
+      {% if source.branch %}<br>Chi nhánh · {{ source.branch }}{% endif %}</td>
+      <td>{% if source.error %}{{ source.error }}
+        {% elif source.pending %}Chờ đối chiếu
+        {% elif source.matched %}<code>{{ source.matched }}</code> · {{ 'Khớp mềm' if source.mode == 'soft' else 'Khớp chính xác' }}
+        {% elif source.candidates %}Nhiều mã khớp · <code>{{ source.candidates|join(', ') }}</code>
+        {% elif source.codes %}Không khớp QuickCode{% elif source.branch %}Đã đọc trường chi nhánh{% else %}Không thấy mã{% endif %}</td></tr>
+  {% endfor %}</tbody>
+</table>
+{% endmacro %}

@@ -51,6 +51,7 @@ input[type="text"]:focus{border-color:#999;background:#fff}
 .add-form{display:none;background:#fafafa;border-radius:9px;border:1px solid #eee;padding:10px;margin-bottom:10px;flex-direction:column;gap:7px}
 .add-form.visible{display:flex}
 .add-form-row{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+#refBranchField[hidden]{display:none}
 .add-form input[type="text"]{flex:1;min-width:120px}
 .add-form-hint{font-size:11px;color:#aaa}
 .add-form-actions{display:flex;gap:6px}
@@ -207,6 +208,9 @@ input[type="text"]:focus{border-color:#999;background:#fff}
         </div>
       </div>
       <div class="add-form-hint">Hạn ngạch tối đa</div>
+      <div class="add-form-row" id="refBranchField" hidden>
+        <input type="text" id="refBranchInput" aria-label="Tên chi nhánh để đối chiếu" placeholder="Chi nhánh, VD: PVcomBank Hoàng Văn Thụ" maxlength="160">
+      </div>
       <div class="add-form-actions">
         <button class="btn-save" id="btnSaveRef">Lưu</button>
         <button class="btn-cancel" id="btnCancelRef">Huỷ</button>
@@ -467,7 +471,8 @@ function renderRefs(){
   const list=document.getElementById('refList');
   const query=normalizeSearchText(document.getElementById('refSearchInput').value);
   const visibleRefs=query?refs.filter(r=>normalizeSearchText(r.name).includes(query)||
-    normalizeSearchText(r.lastCode||'').includes(query)):refs;
+    normalizeSearchText(r.lastCode||'').includes(query)||
+    normalizeSearchText(r.branchName||'').includes(query)):refs;
   if(!refs.length){list.innerHTML='<div class="ref-empty">Chưa có mã nào. Bấm "+ Thêm mã".</div>';return;}
   if(!visibleRefs.length){list.innerHTML='<div class="ref-empty">Không tìm thấy tên phù hợp.</div>';return;}
   list.innerHTML='';
@@ -524,11 +529,13 @@ function renderRefs(){
           '<span class="ref-count"><strong>'+r.used+'</strong>/'+r.limit+(isLocked?'':(rem>=0?' · còn <strong>'+rem+'</strong>':' · dư <strong>'+(-rem)+'</strong>'))+'</span>'+
         '</div>'+
       '</div>'+
-      (r.lastCode?'<div class="ref-last">Vừa tạo: <span></span></div>':'');
+      (r.lastCode?'<div class="ref-last">Vừa tạo: <span></span></div>':'')+
+      (r.branchName?'<div class="ref-last ref-branch"><strong>Chi nhánh</strong> · <span></span></div>':'');
     const nameElement=div.querySelector('.ref-name');
     nameElement.title=r.name;
     nameElement.textContent=r.name;
     if(r.lastCode)div.querySelector('.ref-last span').textContent=r.lastCode;
+    if(r.branchName)div.querySelector('.ref-branch span').textContent=r.branchName;
     list.appendChild(div);
   });
 
@@ -663,6 +670,7 @@ document.getElementById('refList').addEventListener('click',e=>{
     _savedScroll=window.scrollY;
     document.getElementById('refNameInput').value=r.name;
     document.getElementById('refCodeInput').value=r.lastCode||'';
+    document.getElementById('refBranchInput').value=r.branchName||'';
     document.getElementById('refLimitInput').value=r.limit;
     const form=document.getElementById('addForm');
     form.classList.add('visible');
@@ -759,6 +767,7 @@ document.getElementById('btnShowAdd').addEventListener('click',()=>{
   editingId=null;
   document.getElementById('refNameInput').value='';
   document.getElementById('refCodeInput').value='';
+  document.getElementById('refBranchInput').value='';
   document.getElementById('refLimitInput').value='30';
   document.getElementById('addForm').classList.add('visible');
   document.getElementById('refNameInput').focus();
@@ -768,18 +777,27 @@ document.getElementById('btnSaveRef').addEventListener('click',()=>{
   const name=document.getElementById('refNameInput').value.trim();
   const limit=parseInt(document.getElementById('refLimitInput').value);
   const lastCode=document.getElementById('refCodeInput').value.trim().toUpperCase();
+  const branchName=document.getElementById('refBranchInput').value.trim();
   if(!name){showToast('⚠ Nhập tên mã');return;}
   if(hasDuplicateRefName(name)){showToast('⚠ Tên mã đã tồn tại');return;}
   if(!limit||limit<1){showToast('⚠ Nhập hạn ngạch');return;}
-  if(sharedQuickCode && lastCode && !/^(?=.{4,20}$)[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(lastCode)){
-    showToast('⚠ Mã cần từ 4 đến 20 ký tự, gồm chữ, số hoặc dấu gạch nối');return;
+  if(sharedQuickCode && lastCode && !/^(?:[A-Z0-9]{3,20}|[A-Z][A-Z0-9]|[0-9][A-Z]|(?=.{4,20}$)[A-Z0-9]+(?:-[A-Z0-9]+)+)$/.test(lastCode)){
+    showToast('⚠ Mã có chữ cần ít nhất 2 ký tự. Mã chỉ gồm số cần ít nhất 3 chữ số.');return;
   }
   if(editingId){
     const r=refs.find(x=>x.id===editingId);
-    if(r){r.name=name;r.limit=limit;if(sharedQuickCode)r.lastCode=lastCode;}
+    if(r){
+      r.name=name;r.limit=limit;
+      if(sharedQuickCode){
+        r.lastCode=lastCode;
+        if(branchName)r.branchName=branchName;
+        else delete r.branchName;
+      }
+    }
     showToast('Đã cập nhật');
   } else {
-    refs.unshift({id:Date.now().toString(),name,limit,used:0,lastCode,locked:false});
+    refs.unshift({id:Date.now().toString(),name,limit,used:0,lastCode,locked:false,
+      ...(branchName?{branchName}:{})});
     showToast('Đã thêm mã');
   }
   editingId=null;saveRefs();renderRefs();
@@ -813,6 +831,7 @@ document.getElementById('refDropdown').addEventListener('click',e=>{
 setJsonReady(false);
 if(sharedQuickCode){
   document.getElementById('refCodeInput').hidden=false;
+  document.getElementById('refBranchField').hidden=false;
   document.getElementById('refSearchInput').value=new URLSearchParams(location.search).get('q')||'';
   const strictMatching = document.getElementById('strictMatching');
   const matchingStatus = document.getElementById('ocrMatchingStatus');

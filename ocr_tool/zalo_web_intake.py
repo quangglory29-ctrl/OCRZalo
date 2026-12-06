@@ -18,11 +18,11 @@ from urllib.request import Request, urlopen
 from flask import Blueprint, abort, current_app, g, jsonify, redirect, render_template, request, send_file, url_for
 from PIL import Image
 
-from gemini_reader import ENDPOINT, MAX_IMAGE_BYTES, GeminiReadError, read_codes
+from gemini_reader import ENDPOINT, MAX_IMAGE_BYTES, MAX_READER_DEBUG_CHARS, GeminiReadError, read_codes
 from openai_reader import OPENAI_ENDPOINT, read_openai_codes
 from referral_code import read_known_referral_code, read_referral_code
 from quickcode_sync import (NOTICE_CYCLE, OCR_KEYS, QUICKCODE, QUICKCODE_ADDRESS, REFERRAL_CODE_FORMAT,
-                            matching_rows, nearest_known_referral_codes, reverse_referral_index,
+                            branch_referral_index, matching_rows, nearest_known_referral_codes, normalize_branch, reverse_referral_index,
                             web_photo_counter_key)
 
 
@@ -98,6 +98,11 @@ def evidence_db():
                 )
             """)
             connection.execute("""
+                CREATE TABLE IF NOT EXISTS photo_branch_targets (
+                    photo_id INTEGER PRIMARY KEY, branch TEXT NOT NULL, record_id TEXT NOT NULL, name TEXT NOT NULL
+                )
+            """)
+            connection.execute("""
                 CREATE TABLE IF NOT EXISTS photo_local_ocr (photo_id INTEGER PRIMARY KEY, codes TEXT NOT NULL)
             """)
             connection.execute("""
@@ -134,6 +139,19 @@ def evidence_db():
                     total INTEGER NOT NULL, filtered INTEGER NOT NULL, selected INTEGER NOT NULL
                 )
             """)
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS scan_photo_gaps (
+                    batch TEXT NOT NULL, source_id TEXT NOT NULL, position INTEGER NOT NULL,
+                    sent_day TEXT NOT NULL, stage TEXT NOT NULL, updated TEXT NOT NULL,
+                    PRIMARY KEY (batch, source_id)
+                )
+            """)
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS scan_ocr_text (
+                    batch TEXT NOT NULL, source_id TEXT NOT NULL, sent_day TEXT NOT NULL, raw TEXT NOT NULL,
+                    PRIMARY KEY (batch, source_id)
+                )
+            """)
             yield connection
     finally:
         connection.close()
@@ -143,13 +161,16 @@ def audit_event(db, kind, subject, item="", detail=""):
     db.execute("INSERT INTO scan_events (happened, kind, subject, item, detail) VALUES (?, ?, ?, ?, ?)",
                (datetime.now(VN_TIME).isoformat(timespec="seconds"), kind, subject, str(item), detail))
 
+def debug_text(value):
+    return value[:MAX_READER_DEBUG_CHARS].encode("utf-8", errors="replace").decode("utf-8")
+
 
 @intake.get("/admin/nhat-ky")
 def admin_audit():
     if not current_app.config.get("AUTH_ACCOUNTS_ENABLED"):
         abort(404)
     subject = request.args.get("q", "").strip()[:100]
-    sections = ("jobs", "notices", "events")
+    sections = ("batches", "gaps", "jobs", "notices", "events")
     page_numbers = {name + "_page": max(1, min(1_000_000, request.args.get(name + "_page", 1, type=int)))
                     for name in sections}
 
@@ -157,13 +178,30 @@ def admin_audit():
         return PAGE_SIZE + 1, (page_numbers[name + "_page"] - 1) * PAGE_SIZE
 
     with evidence_db() as db:
+        batches = db.execute("""
+            SELECT s.*, (SELECT COUNT(*) FROM photo_jobs j WHERE j.batch=s.batch) AS received
+            FROM scan_progress s WHERE ? = '' OR s.batch = ?
+            ORDER BY updated DESC, batch DESC LIMIT ? OFFSET ?
+        """, (subject, subject, *page_params("batches"))).fetchall()
+        gaps = db.execute("""
+            SELECT g.*, t.raw AS raw_ocr FROM scan_photo_gaps g
+            LEFT JOIN scan_ocr_text t ON t.batch=g.batch AND t.source_id=g.source_id
+            WHERE (? = '' OR g.batch = ?)
+            AND NOT EXISTS (SELECT 1 FROM photo_jobs j WHERE j.batch=g.batch AND j.source_id=g.source_id)
+            ORDER BY updated DESC, batch DESC, position LIMIT ? OFFSET ?
+        """, (subject, subject, *page_params("gaps"))).fetchall()
         events = db.execute("""
             SELECT * FROM scan_events WHERE ? = '' OR subject = ? ORDER BY id DESC LIMIT ? OFFSET ?
         """, (subject, subject, *page_params("events"))).fetchall()
         jobs = db.execute("""
-            SELECT j.batch, j.state, j.source_id, j.photo_id, j.attempts, j.error,
-                   p.sender, p.conversation, p.code, length(p.image) AS bytes
+            SELECT j.batch, j.state, j.source_id, j.photo_id, j.attempts, j.error, j.matching,
+                   p.sender, p.conversation, p.code, length(p.image) AS bytes,
+                   a.sources, a.codes, a.flags, local.codes AS local_codes, t.raw AS raw_ocr, branch.name AS branch_name
             FROM photo_jobs j JOIN photos p ON p.id = j.photo_id
+            LEFT JOIN photo_ai_results a ON a.photo_id=j.photo_id
+            LEFT JOIN photo_branch_targets branch ON branch.photo_id=j.photo_id
+            LEFT JOIN photo_local_ocr local ON local.photo_id=j.photo_id
+            LEFT JOIN scan_ocr_text t ON t.batch=j.batch AND t.source_id=j.source_id
             WHERE ? = '' OR j.batch = ? ORDER BY j.photo_id DESC LIMIT ? OFFSET ?
         """, (subject, subject, *page_params("jobs"))).fetchall()
         notices = db.execute("""
@@ -171,7 +209,7 @@ def admin_audit():
             WHERE state NOT IN ('baseline', 'released') AND (? = '' OR chat_id = ?)
             ORDER BY rowid DESC LIMIT ? OFFSET ?
         """, (subject, subject, *page_params("notices"))).fetchall()
-    rows_by_section = dict(jobs=jobs, notices=notices, events=events)
+    rows_by_section = dict(batches=batches, gaps=gaps, jobs=jobs, notices=notices, events=events)
     pages = {}
     for name, rows in rows_by_section.items():
         field = name + "_page"
@@ -180,11 +218,20 @@ def admin_audit():
                  for direction, target, available in (("prev", number - 1, number > 1),
                                                        ("next", number + 1, len(rows) > PAGE_SIZE)) if available}
         pages[name] = dict(number=number, **links)
-    return render_template("admin_audit.html", pages=pages, subject=subject,
-                           **{name: rows[:PAGE_SIZE] for name, rows in rows_by_section.items()})
+    display = {name: rows[:PAGE_SIZE] for name, rows in rows_by_section.items()}
+    display["jobs"] = []
+    for job in jobs[:PAGE_SIZE]:
+        sources = json.loads(job["sources"] or "[]")
+        if job["local_codes"] is not None and not any(source["name"] == "OCR máy khách" for source in sources):
+            sources.append({"name": "OCR máy khách", "codes": json.loads(job["local_codes"]), "pending": True})
+        display["jobs"].append(dict(job, sources=sources, codes=json.loads(job["codes"] or "[]"),
+                                    flags=json.loads(job["flags"] or "[]")))
+    return render_template("admin_audit.html", pages=pages, subject=subject, **display)
 
 
 def erase_ocr_records(db, start, end):
+    db.execute("DELETE FROM scan_ocr_text WHERE sent_day BETWEEN ? AND ?", (start, end))
+    removed_gaps = db.execute("DELETE FROM scan_photo_gaps WHERE sent_day BETWEEN ? AND ?", (start, end)).rowcount
     db.execute("CREATE TEMP TABLE erase_photos (id INTEGER PRIMARY KEY, batch TEXT)")
     removed = db.execute("""
         INSERT INTO erase_photos
@@ -192,7 +239,7 @@ def erase_ocr_records(db, start, end):
         WHERE sent_day BETWEEN ? AND ? AND (photo_jobs.state IS NULL OR photo_jobs.state NOT IN ('queued', 'syncing'))
     """, (start, end)).rowcount
     if not removed:
-        return 0
+        return removed_gaps
     # QuickCode identifies credited images by photo ID, so erased IDs must never be reused.
     db.execute("""
         INSERT INTO photo_id_watermark VALUES (1, (SELECT MAX(id) FROM photos))
@@ -203,14 +250,15 @@ def erase_ocr_records(db, start, end):
             'no_code', 'counted', 'unmatched', 'needs_review', 'failed', 'retry')
         AND (subject, item) IN (SELECT batch, CAST(id AS TEXT) FROM erase_photos WHERE batch IS NOT NULL)
     """)
-    for table in ("web_quickcode", "reverse_web_quickcode", "photo_scan_markers", "photo_ai_results", "photo_local_ocr", "photo_jobs"):
+    for table in ("web_quickcode", "reverse_web_quickcode", "photo_scan_markers", "photo_ai_results", "photo_branch_targets",
+                  "photo_local_ocr", "photo_jobs"):
         db.execute(f"DELETE FROM {table} WHERE photo_id IN (SELECT id FROM erase_photos)")
     db.execute("""
         DELETE FROM scan_progress WHERE batch IN (SELECT batch FROM erase_photos)
         AND NOT EXISTS (SELECT 1 FROM photo_jobs WHERE photo_jobs.batch = scan_progress.batch)
     """)
     db.execute("DELETE FROM photos WHERE id IN (SELECT id FROM erase_photos)")
-    return removed
+    return removed + removed_gaps
 
 
 @intake.route("/admin/anh", methods=["GET", "POST"])
@@ -290,17 +338,40 @@ def caution():
         day = date.fromisoformat(request.args.get("day", today)).isoformat()
     except ValueError:
         abort(400)
+    categories = {
+        "all": "Tất cả",
+        "error": "Lỗi xử lý",
+        "uncertain": "Chưa chắc chắn",
+        "unmatched": "Không khớp QuickCode",
+        "no_code": "Không đọc ra mã",
+    }
+    category = request.args.get("category", "all")
+    if category not in categories:
+        abort(400)
     page = max(1, min(1_000_000, request.args.get("page", 1, type=int)))
     with evidence_db() as db:
         rows = db.execute("""
-            SELECT photos.id, sender, conversation, sent_at, batch, state,
-                   length(image) > 0 AS has_image, codes, sources, flags
-            FROM photos JOIN photo_ai_results a ON a.photo_id=photos.id
-            JOIN photo_jobs jobs ON jobs.photo_id=photos.id
-            WHERE sent_day=? AND flags<>'[]' ORDER BY photos.id DESC LIMIT ? OFFSET ?
-        """, (day, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE)).fetchall()
+            WITH flagged AS (
+                SELECT photos.id, sender, conversation, sent_at, batch, state, jobs.error,
+                       length(image) > 0 AS has_image, COALESCE(codes, '[]') AS codes,
+                       COALESCE(sources, '[]') AS sources, COALESCE(flags, '[]') AS flags,
+                       CASE
+                           WHEN state = 'failed' OR jobs.error IS NOT NULL
+                                OR EXISTS (SELECT 1 FROM json_each(a.sources) source
+                                           WHERE json_extract(source.value, '$.error') IS NOT NULL) THEN 'error'
+                           WHEN state IN ('unmatched', 'no_code') THEN state
+                           WHEN state = 'needs_review' OR a.flags <> '[]' THEN 'uncertain'
+                       END AS category
+                FROM photos JOIN photo_jobs jobs ON jobs.photo_id=photos.id
+                LEFT JOIN photo_ai_results a ON a.photo_id=photos.id
+                WHERE sent_day=?
+            )
+            SELECT * FROM flagged WHERE category IS NOT NULL AND (? = 'all' OR category = ?)
+            ORDER BY id DESC LIMIT ? OFFSET ?
+        """, (day, category, category, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE)).fetchall()
     cases = [dict(row, **{field: json.loads(row[field]) for field in ("codes", "sources", "flags")}) for row in rows[:PAGE_SIZE]]
-    return render_template("ocr_caution.html", cases=cases, day=day, today=today, page=page, more=len(rows) > PAGE_SIZE)
+    return render_template("ocr_caution.html", cases=cases, day=day, today=today, category=category,
+                           categories=categories, page=page, more=len(rows) > PAGE_SIZE)
 
 
 @intake.get("/nhan-anh")
@@ -313,7 +384,7 @@ def index():
     code = request.args.get("code", "").strip()
     page = max(1, min(1_000_000, request.args.get("page", 1, type=int)))
     authenticated = current_app.config.get("AUTH_ACCOUNTS_ENABLED", False)
-    read_only = authenticated and g.auth_user["role"] == "viewer"
+    is_admin = authenticated and g.auth_user["role"] == "admin"
     code = code[:100]
     log_page = max(1, min(1_000_000, request.args.get("log_page", 1, type=int)))
     where = "sent_day = ?"
@@ -322,12 +393,12 @@ def index():
     scanned_params = [day]
     is_null_code = code.lower() in ("chưa tìm thấy mã", "chua tim thay ma", "chưa tìm thấy", "chua tim thay", "chưa có mã", "chua co ma", "chưa", "none", "null", "__none__")
     if is_null_code:
-        where += " AND code IS NULL"
+        where += " AND code IS NULL AND branch.photo_id IS NULL"
         scanned_where += " AND 0"
     elif code:
         search_pattern = "%" + "%".join(code.split()) + "%"
-        where += " AND (EXISTS (SELECT 1 FROM ocr_photo_codes WHERE photo_id=photos.id AND ocr_photo_codes.code LIKE ?) OR sender LIKE ?)"
-        params.extend([search_pattern, search_pattern])
+        where += " AND (EXISTS (SELECT 1 FROM ocr_photo_codes WHERE photo_id=photos.id AND ocr_photo_codes.code LIKE ?) OR sender LIKE ? OR branch.name LIKE ?)"
+        params.extend([search_pattern, search_pattern, search_pattern])
         scanned_where += " AND (ocr_photo_codes.code LIKE ? OR photos.sender LIKE ?)"
         scanned_params.extend([search_pattern, search_pattern])
     with evidence_db() as db:
@@ -365,8 +436,11 @@ def index():
                    {PHOTO_MARKER_SQL} AS ocr_marker,
                    CASE WHEN conversation_key LIKE 'zalo-web:%'
                         THEN substr(digest, 1, instr(digest || ':', ':') - 1) END AS zalo_photo_id,
-                   CASE WHEN conversation_key LIKE 'zalo-web:%' THEN substr(sender_key, 10) END AS zalo_sender_id
+                   CASE WHEN conversation_key LIKE 'zalo-web:%' THEN substr(sender_key, 10) END AS zalo_sender_id,
+                   branch.name AS branch_name, jobs.state AS job_state
             FROM photos LEFT JOIN photo_scan_markers ON photos.id = photo_scan_markers.photo_id
+            LEFT JOIN photo_branch_targets branch ON branch.photo_id=photos.id
+            LEFT JOIN photo_jobs jobs ON jobs.photo_id=photos.id
             WHERE {where} ORDER BY sent_at DESC, id DESC LIMIT ? OFFSET ?
         """, (*params, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE)).fetchall()
     try:
@@ -411,7 +485,7 @@ def index():
                            quickcode_error=quickcode_error,
                            quickcode_url="/" if authenticated else QUICKCODE_ADDRESS + "/",
                            code=code, photos=rows[:PAGE_SIZE], page=page, more=len(rows) > PAGE_SIZE,
-                           home=current_app.config["INTAKE_HOME"], read_only=read_only,
+                           home=current_app.config["INTAKE_HOME"], is_admin=is_admin,
                            authenticated=authenticated)
 
 def sync_web_photo(photo_id):
@@ -445,7 +519,12 @@ def sync_web_photo(photo_id):
 
 @intake.get("/api/nhan-anh/capabilities")
 def intake_capabilities():
+    try:
+        branch_scan = current_app.config.get("INTAKE_QUEUE_UPLOAD", False) and bool(branch_referral_index(QUICKCODE.read()))
+    except (OSError, ValueError):
+        branch_scan = False
     return jsonify(scan_batch=True, thumbnail_guard=True, reverse_lookup=True, reverse_soft_matching=True,
+                   branch_scan=branch_scan,
                    extension_upload=current_app.config.get("INTAKE_EXTENSION_UPLOAD", False),
                    queued_upload=current_app.config.get("INTAKE_QUEUE_UPLOAD", False),
                    full_notices=current_app.config.get("AUTH_ACCOUNTS_ENABLED", False))
@@ -520,6 +599,12 @@ def save_photo_marker(db, photo_id, marker):
         """, (photo_id, marker))
 
 
+def valid_ocr_form_origin():
+    return (request.headers.get("Origin") == current_app.config["INTAKE_ORIGIN"]
+            or (current_app.config.get("AUTH_ACCOUNTS_ENABLED")
+                and current_app.extensions["valid_account_csrf"](request.form.get("csrf", ""))))
+
+
 @intake.post("/api/nhan-anh")
 def scan():
     origin = request.headers.get("Origin", "")
@@ -529,7 +614,7 @@ def scan():
         and re.fullmatch(r"chrome-extension://[a-p]{32}", origin)
         and request.headers.get("X-Zalo-OCR-Extension") == "1"
     )
-    if origin != current_app.config["INTAKE_ORIGIN"] and not extension_upload:
+    if not extension_upload and not valid_ocr_form_origin():
         return jsonify(error="Hãy gửi ảnh từ trang nhận ảnh cục bộ."), 403
     return accept_photo(request.form, request.files.get("image"), require_source=extension_upload)
 
@@ -551,11 +636,44 @@ def scan_batch_progress(batch):
             if (any(type(value) is not int for value in (total, filtered, selected))
                     or not 0 <= filtered <= total <= 100000 or not 0 <= selected <= total):
                 return jsonify(error="Số lượng ảnh không hợp lệ."), 400
+            gaps = data.get("gaps", [])
+            if not isinstance(gaps, list) or len(gaps) > 50:
+                return jsonify(error="Danh sách trạng thái ảnh không hợp lệ."), 400
+            updated = datetime.now(VN_TIME).isoformat(timespec="seconds")
+            changes = []
+            debug_rows = []
+            for gap in gaps:
+                if not isinstance(gap, dict):
+                    return jsonify(error="Trạng thái ảnh không hợp lệ."), 400
+                source_id, position, stage = (gap.get(key) for key in ("id", "position", "stage"))
+                if (not isinstance(source_id, str) or not re.fullmatch(r"[0-9A-Za-z_.-]{1,160}", source_id)
+                        or type(position) is not int or not 1 <= position <= total
+                        or stage not in ("filtered", "image_error", "ocr_error", "pending_upload", "upload_failed")):
+                    return jsonify(error="Trạng thái ảnh không hợp lệ."), 400
+                try:
+                    sent_day = date.fromisoformat(gap.get("day")).isoformat()
+                except (TypeError, ValueError):
+                    return jsonify(error="Ngày gửi ảnh không hợp lệ."), 400
+                changes.append((batch, source_id, position, sent_day, stage, updated))
+                raw_ocr = gap.get("ocr_text")
+                if raw_ocr is not None:
+                    if stage != "filtered" or not isinstance(raw_ocr, str) or len(raw_ocr) > MAX_READER_DEBUG_CHARS:
+                        return jsonify(error="Văn bản OCR không hợp lệ."), 400
+                    debug_rows.append((batch, source_id, sent_day, debug_text(raw_ocr)))
             db.execute("""
                 INSERT INTO scan_progress VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(batch) DO UPDATE SET updated=excluded.updated, phase=excluded.phase,
                     total=excluded.total, filtered=excluded.filtered, selected=excluded.selected
-            """, (batch, datetime.now(VN_TIME).isoformat(timespec="seconds"), data["phase"], total, filtered, selected))
+            """, (batch, updated, data["phase"], total, filtered, selected))
+            db.executemany("""
+                INSERT INTO scan_photo_gaps VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(batch, source_id) DO UPDATE SET position=excluded.position,
+                    sent_day=excluded.sent_day, stage=excluded.stage, updated=excluded.updated
+            """, changes)
+            db.executemany("""
+                INSERT INTO scan_ocr_text VALUES (?, ?, ?, ?)
+                ON CONFLICT(batch, source_id) DO UPDATE SET sent_day=excluded.sent_day, raw=excluded.raw
+            """, debug_rows)
             return "", 204
         page = max(1, min(1_000_000, request.args.get("page", 1, type=int)))
         progress = db.execute("SELECT * FROM scan_progress WHERE batch = ?", (batch,)).fetchone()
@@ -568,13 +686,15 @@ def scan_batch_progress(batch):
             FROM photo_jobs jobs WHERE batch = ?
         """, (batch,)).fetchone()
         rows = db.execute("""
-            SELECT jobs.photo_id AS id, state, code, sender, error, length(image) > 0 AS has_image, a.codes AS resolved_codes,
+            SELECT jobs.photo_id AS id, state, code, sender, error, length(image) > 0 AS has_image,
+                   a.codes AS resolved_codes, branch.name AS branch_name,
                    (SELECT kind FROM scan_events WHERE subject = jobs.batch AND item = CAST(jobs.photo_id AS TEXT)
                     ORDER BY id DESC LIMIT 1) AS event,
                    (SELECT detail FROM scan_events WHERE subject = jobs.batch AND item = CAST(jobs.photo_id AS TEXT)
                     AND kind = 'gemini_result' ORDER BY id DESC LIMIT 1) AS result
             FROM photo_jobs jobs JOIN photos ON photos.id = jobs.photo_id
             LEFT JOIN photo_ai_results a ON a.photo_id=jobs.photo_id
+            LEFT JOIN photo_branch_targets branch ON branch.photo_id=jobs.photo_id
             WHERE batch = ? ORDER BY jobs.photo_id DESC LIMIT ? OFFSET ?
         """, (batch, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE)).fetchall()
     return jsonify(progress=dict(progress) if progress else None, totals=dict(totals), more=len(rows) > PAGE_SIZE,
@@ -644,7 +764,10 @@ def accept_photo(form, upload, *, require_source=False, queued=False):
     reverse_matching = form.get("reverse_matching", "strict")
     if reverse_matching not in ("strict", "soft") or (not reverse and reverse_matching == "soft"):
         return jsonify(error="Chế độ so khớp Đọc ngược không hợp lệ."), 400
-    ocr_candidates = []
+    ocr_candidates = None
+    raw_ocr = form.get("ocr_text") if queued else None
+    if raw_ocr is not None and len(raw_ocr) > MAX_READER_DEBUG_CHARS:
+        return jsonify(error="Văn bản OCR quá dài."), 400
     if queued and "ocr_candidates" in form:
         try:
             raw_candidates = form["ocr_candidates"]
@@ -705,14 +828,14 @@ def accept_photo(form, upload, *, require_source=False, queued=False):
         with Image.open(BytesIO(image)) as source:
             mime = IMAGE_TYPES.get(source.format)
             if mime is None:
-                return jsonify(error="Chỉ hỗ trợ ảnh PNG, JPG và WebP."), 400
+                return jsonify(error="Chỉ hỗ trợ ảnh PNG, JPG và WebP.", reacquire=True), 400
             if scan_batch and max(source.size) <= 320:
                 width, height = source.size
                 return jsonify(thumbnail=True, error=f"Ảnh từ Zalo chỉ có {width} × {height} px. "
                                "Mở ảnh trong Zalo để tải bản rõ hơn hoặc gửi lại ảnh dưới dạng tệp."), 422
             source.verify()
     except (OSError, ValueError, Image.DecompressionBombError):
-        return jsonify(error="File ảnh bị lỗi hoặc vượt giới hạn kích thước."), 400
+        return jsonify(error="File ảnh bị lỗi hoặc vượt giới hạn kích thước.", reacquire=True), 400
     if queued:
         with evidence_db() as db:
             db.execute(f"""
@@ -728,9 +851,20 @@ def accept_photo(form, upload, *, require_source=False, queued=False):
                 VALUES (?, ?, ?, ?) ON CONFLICT (batch, source_id) DO NOTHING
             """, (row["id"], scan_batch, source_id, reverse_matching if reverse else "soft")).rowcount
             if added:
-                if ocr_candidates:
+                if ocr_candidates is not None:
                     db.execute("INSERT INTO photo_local_ocr VALUES (?, ?)", (row["id"], json.dumps(sorted(set(ocr_candidates)))))
                 audit_event(db, "received", scan_batch, row["id"], f"{len(image)} bytes")
+            if raw_ocr is not None:
+                db.execute("""
+                    INSERT INTO scan_ocr_text VALUES (?, ?, ?, ?)
+                    ON CONFLICT(batch, source_id) DO UPDATE SET sent_day=excluded.sent_day, raw=excluded.raw
+                """, (scan_batch, source_id, sent.date().isoformat(), debug_text(raw_ocr)))
+            db.execute("DELETE FROM scan_photo_gaps WHERE batch=? AND source_id=?", (scan_batch, source_id))
+            db.execute("""
+                UPDATE scan_progress SET phase='submitted', updated=?
+                WHERE batch=? AND phase='interrupted' AND filtered=total
+                    AND selected=(SELECT COUNT(*) FROM photo_jobs WHERE batch=?)
+            """, (now.isoformat(timespec="seconds"), scan_batch, scan_batch))
             job = db.execute("SELECT state FROM photo_jobs WHERE photo_id = ?", (row["id"],)).fetchone()
         return jsonify(id=row["id"], state=job["state"]), 202
     if reverse:
@@ -777,14 +911,29 @@ def accept_photo(form, upload, *, require_source=False, queued=False):
                    quickcode=sync_web_photo(row["id"]) if row["code"] else None)
 
 
-def read_image_sources(job, readers):
+def read_image_sources(job, readers, *, branch_scan=False):
     def read(profile):
         result = {"name": profile["name"], "codes": []}
+
+        def capture(raw):
+            if raw:
+                result["raw"] = debug_text(raw)
+
+        def capture_branch(body):
+            status = body.get("referralStatus")
+            result["referral_status"] = status if status in ("empty", "filled") else "unknown"
+            branch = body.get("branch")
+            if isinstance(branch, str) and 0 < len(branch.strip()) <= 160:
+                result["branch"] = debug_text(branch.strip())
+
+        options = {"capture_branch": capture_branch} if branch_scan else {}
         try:
             if profile["endpoint"] == OPENAI_ENDPOINT:
-                observed = read_openai_codes(job["image"], job["mime"], profile["api_key"], profile["model"])
+                observed = read_openai_codes(job["image"], job["mime"], profile["api_key"], profile["model"],
+                                             capture_text=capture, **options)
             else:
-                observed = read_codes(job["image"], job["mime"], profile["api_key"], reverse=True, endpoint=profile["endpoint"])
+                observed = read_codes(job["image"], job["mime"], profile["api_key"], reverse=True,
+                                      endpoint=profile["endpoint"], capture_text=capture, **options)
             result["codes"] = sorted(observed)
         except GeminiReadError as error:
             result["error"] = str(error)
@@ -796,9 +945,8 @@ def read_image_sources(job, readers):
         return list(pool.map(read, readers))
 
 
-def assess_image_sources(sources, matching):
+def assess_image_sources(sources, matching, index):
     observed = {code for source in sources for code in source["codes"]}
-    index = reverse_referral_index(QUICKCODE.read()) if observed else {}
     codes, flags = set(), set()
     for source in sources:
         if "error" in source:
@@ -836,6 +984,29 @@ def assess_image_sources(sources, matching):
     return sorted(codes), sorted(flags), sorted(observed), state
 
 
+def assess_branch(sources, codes, code_index, branches):
+    readings = [source for source in sources if source.get("branch") and not source.get("error")]
+    values = {normalize_branch(source["branch"]) for source in readings}
+    recognized = values.intersection(branches)
+    if not recognized:
+        return None, None
+    if len(values) != 1:
+        return None, "Các nguồn đọc ra chi nhánh khác nhau"
+    branch = next(iter(recognized))
+    matches = branches[branch]
+    if len(matches) != 1:
+        return None, "Chi nhánh khớp nhiều mục QuickCode"
+    row = matches[0]
+    if any("candidates" in source for source in sources):
+        return None, "Có nhiều mã giới thiệu có thể khớp cùng ảnh chi nhánh"
+    if any(code_index[code][0]["id"] != row["id"] for code in codes):
+        return None, "Mã giới thiệu và chi nhánh khớp hai mục khác nhau"
+    filled = any(source.get("referral_status") == "filled" and not source.get("error") for source in sources)
+    if not codes and (filled or {source["referral_status"] for source in readings} != {"empty"}):
+        return None, "Chưa xác nhận ô mã giới thiệu trống"
+    return (branch, row["id"], row["branchName"]), None
+
+
 def process_photo_job(api_key=None, *, endpoint=ENDPOINT, readers=None):
     """Run one job. The central service runs a single worker against this database."""
     with evidence_db() as db:
@@ -851,28 +1022,42 @@ def process_photo_job(api_key=None, *, endpoint=ENDPOINT, readers=None):
     photo_id = job["photo_id"]
     try:
         if job["state"] == "queued":
+            rows = QUICKCODE.read()
+            branches = branch_referral_index(rows)
+            code_index = reverse_referral_index(rows)
             with evidence_db() as db:
                 audit_event(db, "gemini_requested", job["batch"], photo_id)
-            sources = read_image_sources(job, readers or [{"name": "Gemini", "endpoint": endpoint, "api_key": api_key}])
+            sources = read_image_sources(job, readers or [{"name": "Gemini", "endpoint": endpoint, "api_key": api_key}],
+                                         branch_scan=bool(branches))
             matching = job["matching"] or "soft"
-            if job["local_ocr_codes"]:
+            if job["local_ocr_codes"] is not None:
                 sources.append({"name": "OCR máy khách", "codes": json.loads(job["local_ocr_codes"])})
-            codes, flags, observed, state = assess_image_sources(sources, matching)
+            codes, flags, observed, state = assess_image_sources(sources, matching, code_index)
+            branch, review = assess_branch(sources, codes, code_index, branches)
+            if review:
+                flags.append(review)
+                codes, state = [], "needs_review"
+            elif branch:
+                flags = [flag for flag in flags if flag != "AI chưa tìm thấy mã"]
+                state = "syncing"
             code = codes[0] if codes else None
             errors = [source["name"] + ": " + source["error"] for source in sources if "error" in source]
-            retry = bool(errors and not codes)
+            retry = bool(errors and not codes and not branch and not review)
             with evidence_db() as db:
                 db.execute("""INSERT OR REPLACE INTO photo_ai_results VALUES (?, ?, ?, ?)""",
                            (photo_id, json.dumps(codes), json.dumps(sources, ensure_ascii=False), json.dumps(flags, ensure_ascii=False)))
                 if not retry:
                     db.execute("UPDATE photos SET code = ? WHERE id = ?", (code, photo_id))
+                    if branch:
+                        db.execute("INSERT OR REPLACE INTO photo_branch_targets VALUES (?, ?, ?, ?)", (photo_id, *branch))
                     if code:
                         db.execute("INSERT OR IGNORE INTO web_quickcode (photo_id, code) VALUES (?, ?)", (photo_id, code))
                         db.execute("INSERT OR IGNORE INTO reverse_web_quickcode VALUES (?)", (photo_id,))
                     db.execute("UPDATE photo_jobs SET state = ?, matching = ?, attempts = 0, error = NULL WHERE photo_id = ?",
                                (state, matching, photo_id))
                     audit_event(db, "gemini_result", job["batch"], photo_id, ", ".join(observed))
-                    audit_event(db, "gemini_read" if code else state, job["batch"], photo_id, ", ".join(codes))
+                    audit_event(db, "gemini_read" if code or branch else state, job["batch"], photo_id,
+                                ", ".join(codes) or (branch[2] if branch else ""))
             if retry:
                 raise GeminiReadError(" · ".join(errors)[:500])
             return True
@@ -880,8 +1065,17 @@ def process_photo_job(api_key=None, *, endpoint=ENDPOINT, readers=None):
         with evidence_db() as db:
             row = db.execute("SELECT code FROM web_quickcode WHERE photo_id = ?", (photo_id,)).fetchone()
             result = db.execute("SELECT codes, flags FROM photo_ai_results WHERE photo_id = ?", (photo_id,)).fetchone()
+            branch = db.execute("SELECT branch, record_id, name FROM photo_branch_targets WHERE photo_id=?", (photo_id,)).fetchone()
         credited_codes = job["code"] or ""
-        if row is None or row["code"] != job["code"]:
+        if branch:
+            matched = QUICKCODE.count_photo_branch(branch["branch"], branch["record_id"], json.loads(result["codes"]), photo_id)
+            state = "counted" if matched else "needs_review"
+            credited_codes = branch["name"] if matched else ""
+            if not matched:
+                flags = json.loads(result["flags"]) + ["Cấu hình QuickCode đã thay đổi trước khi cộng chi nhánh"]
+                with evidence_db() as db:
+                    db.execute("UPDATE photo_ai_results SET flags=? WHERE photo_id=?", (json.dumps(flags, ensure_ascii=False), photo_id))
+        elif row is None or row["code"] != job["code"]:
             state = "needs_review"
         elif result:
             intended = json.loads(result["codes"])
@@ -916,7 +1110,7 @@ def process_photo_job(api_key=None, *, endpoint=ENDPOINT, readers=None):
 
 @intake.post("/nhan-anh/dong-bo/<int:photo_id>")
 def retry_quickcode(photo_id):
-    if request.headers.get("Origin") != current_app.config["INTAKE_ORIGIN"]:
+    if not valid_ocr_form_origin():
         abort(403)
     with evidence_db() as db:
         photo = db.execute("SELECT sent_day FROM photos WHERE id = ?", (photo_id,)).fetchone()
@@ -928,11 +1122,11 @@ def retry_quickcode(photo_id):
 
 @intake.post("/nhan-anh/sua-ma/<int:photo_id>")
 def correct_code(photo_id):
-    if request.headers.get("Origin") != current_app.config["INTAKE_ORIGIN"]:
+    if not valid_ocr_form_origin():
         abort(403)
     code = request.form.get("code", "").strip().upper()
     if code and not REFERRAL_CODE_FORMAT.fullmatch(code):
-        abort(400, "Nhập mã dài 4–20 ký tự, gồm chữ, số hoặc gạch nối giữa các phần.")
+        abort(400, "Mã có chữ cần ít nhất 2 ký tự. Mã chỉ gồm số cần ít nhất 3 chữ số. Tối đa 20 ký tự.")
     with evidence_db() as db:
         row = db.execute("UPDATE photos SET code = ? WHERE id = ? RETURNING sent_day",
                          (code or None, photo_id)).fetchone()

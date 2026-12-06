@@ -1,39 +1,190 @@
 {% extends "account_base.html" %}
+{% from "ocr_sources.html" import source_results %}
 {% block title %}Caution · OCR Zalo{% endblock %}
+{% block head %}
+<style>
+  .page-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+  .page-head p { margin: 2px 0 0; color: var(--muted); font-size: 14px; }
+  .caution-card {
+    border-left: 4px solid var(--warn);
+    padding: 20px 22px;
+  }
+  .caution-card.cat-error { border-left-color: #dc2626; }
+  .caution-card.cat-uncertain { border-left-color: #d97706; }
+  .caution-card.cat-unmatched { border-left-color: #ea580c; }
+  .caution-card.cat-no_code { border-left-color: #64748b; }
+  .card-top {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 10px;
+    margin-bottom: 8px;
+  }
+  .card-top h2 { margin: 0; font-size: 18px; }
+  .card-top h2::before { display: none; }
+  .card-badges { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .card-meta {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    padding-bottom: 12px;
+    margin-bottom: 12px;
+    border-bottom: 1px solid var(--line);
+    font-size: 13.5px;
+    color: var(--muted);
+  }
+  .card-meta-left { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .card-meta-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .batch-pill {
+    display: inline-block;
+    background: var(--brand-soft);
+    color: var(--brand-d);
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-family: Consolas, ui-monospace, monospace;
+    font-size: 12.5px;
+    font-weight: 700;
+    text-decoration: none;
+  }
+  .batch-pill:hover { background: #99f6e4; color: var(--brand-d); }
+  .flag-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+  .flag-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 10px;
+    border-radius: 8px;
+    background: #f8fafc;
+    border: 1px solid var(--line);
+    font-size: 12.5px;
+    color: #334155;
+    font-weight: 500;
+  }
+  .error-note {
+    margin: 10px 0;
+    padding: 9px 12px;
+    border-radius: 10px;
+    background: var(--err-soft);
+    color: var(--err);
+    font-size: 13.5px;
+    font-weight: 600;
+  }
+  .quickcode-box {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin: 8px 0 4px;
+    padding: 7px 12px;
+    border-radius: 10px;
+    background: #f8fafc;
+    border: 1px solid var(--line);
+    font-size: 13.5px;
+    font-weight: 600;
+  }
+  .quickcode-box code {
+    background: var(--brand-soft);
+    color: var(--brand-d);
+    font-weight: 700;
+  }
+</style>
+{% endblock %}
 {% block body %}
-<h1>Caution · Kết quả cần chú ý</h1>
+<div class="page-head">
+  <div>
+    <h1>Caution · Kết quả cần chú ý</h1>
+    <p>Tổng hợp các ảnh lỗi, kết quả chưa chắc chắn hoặc chưa khớp với QuickCode.</p>
+  </div>
+  <a class="btn-ghost" href="{{ url_for('.index', day=day) }}">‹ Về trang Tra mã OCR</a>
+</div>
+
 <section>
-  <form method="get">
-    <label>Ngày gửi trên Zalo <input type="date" name="day" value="{{ day }}" max="{{ today }}" required></label>
+  <form class="filter-bar" method="get">
+    <input type="hidden" name="category" value="{{ category }}">
+    <label>Ngày gửi trên Zalo
+      <input type="date" name="day" value="{{ day }}" max="{{ today }}" required>
+    </label>
     <button>Xem kết quả</button>
   </form>
 </section>
+
+<nav class="tabs" aria-label="Lọc kết quả cần chú ý">
+  {% for key, label in categories.items() %}
+    {% if key == category %}
+      <strong class="tab active" aria-current="page">{{ label }}</strong>
+    {% else %}
+      <a class="tab" href="{{ url_for('.caution', day=day, category=key) }}">{{ label }}</a>
+    {% endif %}
+  {% endfor %}
+</nav>
+
 {% set states = {'queued':'Chờ đọc', 'syncing':'Chờ cộng QuickCode', 'counted':'Đã cộng QuickCode', 'unmatched':'Không khớp', 'no_code':'Không có mã', 'needs_review':'Cần kiểm tra', 'failed':'Lỗi'} %}
+{% set state_classes = {'counted':'badge-ok', 'syncing':'badge-info', 'queued':'badge-info', 'needs_review':'badge-warn', 'unmatched':'badge-warn', 'failed':'badge-err', 'no_code':''} %}
+{% set cat_classes = {'error':'badge-err', 'uncertain':'badge-warn', 'unmatched':'badge-warn', 'no_code':''} %}
+
 {% for case in cases %}
-<section>
-  <h2>Ảnh #{{ case.id }} · {{ case.conversation }}</h2>
-  <p>{{ case.sender }} · {{ case.sent_at[:16]|replace('T', ' ') }} · {{ states.get(case.state, case.state) }}</p>
-  <p><a href="{{ url_for('.index', day=day, batch=case.batch, _anchor='scan-progress') }}">{{ case.batch }}</a>
-    {% if case.has_image %} · <a href="{{ url_for('.evidence', photo_id=case.id) }}" target="_blank" rel="noopener">Mở ảnh</a>{% endif %}</p>
-  <p><strong>{{ case.flags|join(' · ') }}</strong></p>
-  {% if case.codes %}<p>Mã đối chiếu QuickCode <code>{{ case.codes|join(', ') }}</code></p>{% endif %}
-  <table>
-    <thead><tr><th>Nguồn đọc</th><th>Mã ứng viên</th><th>Đối chiếu</th></tr></thead>
-    <tbody>{% for source in case.sources %}
-      <tr><td>{{ source.name }}</td><td><code>{{ source.codes|join(', ') or '—' }}</code></td>
-        <td>{% if source.error %}{{ source.error }}
-          {% elif source.matched %}<code>{{ source.matched }}</code> · {{ 'Khớp mềm' if source.mode == 'soft' else 'Khớp chính xác' }}
-          {% elif source.candidates %}Nhiều mã khớp · <code>{{ source.candidates|join(', ') }}</code>
-          {% elif source.codes %}Không khớp QuickCode{% else %}Không thấy mã{% endif %}</td></tr>
-    {% endfor %}</tbody>
-  </table>
+<section class="caution-card cat-{{ case.category }}">
+  <div class="card-top">
+    <h2>Ảnh #{{ case.id }} · {{ case.conversation }}</h2>
+    <div class="card-badges">
+      <span class="badge {{ cat_classes.get(case.category, '') }}">{{ categories[case.category] }}</span>
+      <span class="badge {{ state_classes.get(case.state, '') }}">{{ states.get(case.state, case.state) }}</span>
+    </div>
+  </div>
+
+  <div class="card-meta">
+    <div class="card-meta-left">
+      <strong>{{ case.sender }}</strong>
+      <span>· {{ case.sent_at[:16]|replace('T', ' ') }}</span>
+    </div>
+    <div class="card-meta-actions">
+      <a class="batch-pill" href="{{ url_for('.index', day=day, batch=case.batch, _anchor='scan-progress') }}">{{ case.batch }}</a>
+      {% if case.has_image %}
+        <a class="btn-ghost" href="{{ url_for('.evidence', photo_id=case.id) }}" target="_blank" rel="noopener">Mở ảnh ↗</a>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if case.error %}
+    <div class="error-note">{{ case.error }}</div>
+  {% endif %}
+
+  {% if case.flags %}
+    <div class="flag-list">
+      {% for flag in case.flags %}
+        <span class="flag-chip">{{ flag }}</span>
+      {% endfor %}
+    </div>
+  {% endif %}
+
+  {% if case.codes %}
+    <div class="quickcode-box">Mã đối chiếu QuickCode <code>{{ case.codes|join(', ') }}</code></div>
+  {% endif %}
+
+  {% if case.sources %}
+    <div class="table-scroll">{{ source_results(case.sources) }}</div>
+  {% endif %}
 </section>
 {% else %}
-<p>Chưa có kết quả cần chú ý trong ngày này.</p>
+<section>
+  <div class="empty-state">Không có ảnh thuộc bộ lọc này trong ngày đã chọn.</div>
+</section>
 {% endfor %}
-{% if page > 1 or more %}<nav aria-label="Trang Caution">
-  {% if page > 1 %}<a href="{{ url_for('.caution', day=day, page=page-1) }}">‹ Trang trước</a>{% endif %}
+
+{% if page > 1 or more %}
+<nav class="pager" aria-label="Trang Caution">
+  {% if page > 1 %}<a href="{{ url_for('.caution', day=day, category=category, page=page-1) }}">‹ Trang trước</a>{% endif %}
   <span>Trang {{ page }}</span>
-  {% if more %}<a href="{{ url_for('.caution', day=day, page=page+1) }}">Trang sau ›</a>{% endif %}
-</nav>{% endif %}
+  {% if more %}<a href="{{ url_for('.caution', day=day, category=category, page=page+1) }}">Trang sau ›</a>{% endif %}
+</nav>
+{% endif %}
 {% endblock %}

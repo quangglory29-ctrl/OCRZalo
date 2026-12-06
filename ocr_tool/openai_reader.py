@@ -6,7 +6,7 @@ import re
 from urllib.error import HTTPError
 from urllib.request import Request, build_opener
 
-from gemini_reader import GeminiReadError, MAX_IMAGE_BYTES, NoRedirect
+from gemini_reader import BRANCH_INSTRUCTIONS, GeminiReadError, MAX_IMAGE_BYTES, NoRedirect
 from quickcode_sync import REFERRAL_CODE_FORMAT
 
 
@@ -15,7 +15,7 @@ OPENAI_MODEL = re.compile(r"gpt-[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 urlopen = build_opener(NoRedirect()).open
 
 
-def read_openai_codes(image, mime, api_key, model):
+def read_openai_codes(image, mime, api_key, model, *, capture_text=None, capture_branch=None):
     if not OPENAI_MODEL.fullmatch(model) or len(image) > MAX_IMAGE_BYTES:
         raise GeminiReadError("Cấu hình GPT hoặc kích thước ảnh không hợp lệ.")
     payload = {
@@ -33,17 +33,28 @@ def read_openai_codes(image, mime, api_key, model):
             "required": ["codes"], "additionalProperties": False,
         }}},
     }
+    if capture_branch:
+        payload["instructions"] += BRANCH_INSTRUCTIONS
+        schema = payload["text"]["format"]["schema"]
+        schema["properties"].update(branch={"type": "string"}, referralStatus={"type": "string", "enum": ["empty", "filled", "unknown"]})
+        schema["required"] += ["branch", "referralStatus"]
     request = Request(OPENAI_ENDPOINT, data=json.dumps(payload).encode("utf-8"), headers={
         "Content-Type": "application/json", "Authorization": "Bearer " + api_key,
     })
     try:
         with urlopen(request, timeout=40) as response:
             data = json.load(response)
+        parts = [part["text"] for item in data.get("output", []) if item.get("type") == "message"
+                 for part in item["content"] if part.get("type") == "output_text"]
+        raw = "".join(parts)
+        if capture_text is not None:
+            capture_text(raw)
         if data["status"] != "completed":
             raise ValueError("Incomplete response")
-        parts = [part["text"] for item in data["output"] if item.get("type") == "message"
-                 for part in item["content"] if part.get("type") == "output_text"]
-        codes = json.loads("".join(parts))["codes"]
+        body = json.loads(raw)
+        if capture_branch:
+            capture_branch(body)
+        codes = body["codes"]
         if not isinstance(codes, list) or len(codes) > 20 or any(
             not isinstance(code, str) or not REFERRAL_CODE_FORMAT.fullmatch(code.strip().upper()) for code in codes
         ):

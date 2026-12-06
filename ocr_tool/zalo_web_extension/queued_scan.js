@@ -2,6 +2,7 @@ let queuedScanOrigin = '';
 let queuedScanToken = '';
 let scanServerConnected = false;
 let scanDb;
+let branchScanEnabled = false;
 let localOcr;
 
 const serverAddress = document.getElementById('scan-server');
@@ -88,6 +89,7 @@ async function requireScanServer() {
   const origin = queuedScanOrigin;
   const token = queuedScanToken;
   let problem = '';
+  let branchScan = false;
   if (scanSettingsEdited()) problem = 'Bấm Lưu và kiểm tra kết nối để dùng cấu hình mới.';
   else if (!origin || !token) problem = 'Nhập tên miền và mã kết nối máy quét để mở các chức năng bên dưới.';
   else {
@@ -98,8 +100,13 @@ async function requireScanServer() {
       });
       if (response.status === 401 || response.status === 403) {
         problem = 'Mã kết nối máy quét không hợp lệ. Lấy mã từ trang Tài khoản của admin.';
-      } else if (!response.ok || (await response.json().catch(() => null))?.queued_upload !== true) {
-        problem = 'Địa chỉ này chưa hỗ trợ nhận ảnh theo lượt. Kiểm tra máy chủ quét ảnh.';
+      } else {
+        const capabilities = response.ok ? await response.json().catch(() => null) : null;
+        if (capabilities?.queued_upload !== true) {
+          problem = 'Địa chỉ này chưa hỗ trợ nhận ảnh theo lượt. Kiểm tra máy chủ quét ảnh.';
+        } else {
+          branchScan = capabilities.branch_scan === true;
+        }
       }
     } catch {
       problem = 'Không kết nối được máy chủ quét ảnh. Kiểm tra tên miền và kết nối mạng.';
@@ -109,6 +116,7 @@ async function requireScanServer() {
     }
   }
   const wasConnected = scanServerConnected;
+  branchScanEnabled = branchScan;
   setScanConnection(!problem, problem || (!wasConnected ? 'Đã kết nối máy chủ. Các chức năng quét đã mở.' : ''));
   if (problem) throw new Error(problem);
 }
@@ -309,9 +317,12 @@ function scanStore(mode, operation) {
   }));
 }
 
-function mightHaveReferral(text, confidence) {
+const SHORT_OCR_CODE = /^(?:\d{3}|(?=[A-Z0-9]{2,5}$)(?=.*[A-Z])[A-Z0-9]+)$/;
+
+function mightHaveReferral(text, confidence, branchScan = branchScanEnabled) {
   const normalized = text.normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/gi, 'd');
-  return !text.trim() || confidence < 70 ||
+  return !text.trim() || confidence < 70 || SHORT_OCR_CODE.test(text.trim()) ||
+    (branchScan && /\bchi\s*nhanh\s*quan\s*ly\b/i.test(normalized)) ||
     /\b(?:ma\s*(?:gioi\s*thieu|gt|sale|uu\s*dai)|nguoi\s*gioi\s*thieu|referral|referrer|invite\s*code|sale\s*code)\b/i.test(normalized) ||
     /\b(?=[A-Z0-9-]{4,20}\b)(?=[A-Z0-9-]*\d)[A-Z0-9]+(?:-[A-Z0-9]+)*\b/i.test(normalized);
 }
@@ -319,13 +330,19 @@ function mightHaveReferral(text, confidence) {
 function localReferralCodes(text) {
   const labelled = new Set();
   const candidates = new Set();
-  const label = /\b(?:thong tin nguoi gioi thieu|nguoi gioi thieu(?: cua toi)?|ma gioi thieu|ma gt|ma sale|referral code|referrer|invite code)\b/i;
+  const label = /\b(?:thong tin nguoi gioi thieu|nguoi gioi thieu(?: cua toi)?|ma gioi thieu|ma gt|ma sale|ma uu dai|referral code|referrer|invite code)\b/i;
+  const standalone = SHORT_OCR_CODE.test(text.trim());
+  let afterLabel = false;
   for (const rawLine of text.split(/\r?\n/)) {
     const clean = rawLine.replace(/https?:\/\/\S+|\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/gi, ' ')
       .normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/gi, 'd').replace(/[–—]/g, '-');
     const referral = clean.match(label);
+    const followsLabel = afterLabel;
+    if (!clean.trim()) continue;
+    afterLabel = false;
     if (!referral && /\b(?:so tai khoan|so the|cccd|cmnd|ma giao dich|ma xac thuc|otp)\b/i.test(clean)) continue;
     const value = referral ? clean.slice(referral.index + referral[0].length).replace(/^\s*\(NEU CO\)/i, '') : clean;
+    afterLabel = Boolean(referral && /^[:\s]*$/.test(value));
     const compact = value.replace(/\b0\d{2,3}(?:[ .-]+\d{2,4}){2,3}\b/g, token => {
       const digits = token.replace(/\D/g, '');
       return digits.length === 10 ? digits : token;
@@ -337,6 +354,8 @@ function localReferralCodes(text) {
     }
     const letters = value.trim().match(/^[:\s]*([A-Z]{6,20})\s*$/)?.[1];
     if (referral && letters) labelled.add(letters);
+    const short = value.trim().replace(/^:\s*/, '').toUpperCase();
+    if ((referral || followsLabel || standalone) && SHORT_OCR_CODE.test(short)) labelled.add(short);
   }
   return [...new Set([...labelled, ...candidates])].slice(0, 20);
 }
@@ -353,25 +372,21 @@ async function readLocalPhoto(blob) {
   const worker = await localOcr;
   const {data} = await worker.recognize(blob);
   const selected = mightHaveReferral(data.text, data.confidence);
-  return {selected, codes: selected ? localReferralCodes(data.text) : []};
+  return {selected, codes: selected ? localReferralCodes(data.text) : [], raw: data.text.slice(0, 4000)};
 }
 
-async function scanQueuedPhotos(run, batch, output, signal) {
-  await scanSettingsReady;
-  if (!scanServerConnected || scanSettingsEdited()) throw new Error('Máy chủ quét ảnh chưa được xác thực.');
-  if (typeof monitorScanBatch === 'function') monitorScanBatch(batch.scanBatch);
-  const origin = queuedScanOrigin;
-  const token = queuedScanToken;
-  const url = origin + '/api/scan-batches/' + encodeURIComponent(batch.scanBatch);
-  const summary = {added: 0, duplicates: 0, blank: 0, failures: 0, firstError: '', day: ''};
+function scanBatchConnection(origin, token, batch) {
+  const url = origin + '/api/scan-batches/' + encodeURIComponent(batch);
   const headers = queuedScanHeaders();
-  async function requestBatch(options) {
+  async function request(options, signal) {
     if (!scanServerConnected || origin !== queuedScanOrigin || token !== queuedScanToken) {
       throw new Error('Kết nối máy chủ đã thay đổi. Hãy kiểm tra lại trước khi gửi ảnh.');
     }
     let response;
     try {
-      response = await fetch(url, {headers, signal, credentials: 'omit', redirect: 'error', ...options});
+      const timeout = AbortSignal.timeout(60000);
+      response = await fetch(url, {headers, signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        credentials: 'omit', redirect: 'error', ...options});
     } catch (error) {
       if (!signal?.aborted && origin === queuedScanOrigin && token === queuedScanToken) {
         setScanConnection(false, 'Mất kết nối máy chủ quét ảnh. Đang chờ kết nối lại.');
@@ -384,12 +399,73 @@ async function scanQueuedPhotos(run, batch, output, signal) {
     }
     return response;
   }
-  const response = await requestBatch({cache: 'no-store'});
+  return {url, headers, request};
+}
+
+async function sendPhotoChunk(connection, entries, signal) {
+  const form = new FormData();
+  form.set('manifest', JSON.stringify(entries.map(entry => entry.metadata)));
+  entries.forEach((entry, index) => form.set('image_' + index, entry.blob, 'zalo-image'));
+  const response = await connection.request({method: 'POST', body: form}, signal);
+  if (!response.ok) throw new Error('Server chưa nhận được gói ảnh (' + response.status + ').');
+  return new Map((await response.json()).photos.map(photo => [photo.source_id, photo]));
+}
+
+async function retryQueuedUploads(run, signal) {
+  const origin = queuedScanOrigin;
+  const token = queuedScanToken;
+  const tried = run.uploadsTried ??= new Set();
+  const keys = await scanStore('readonly', store => store.getAllKeys(IDBKeyRange.bound([origin], [origin, []])));
+  let resent = 0, entries = [], size = 0;
+  async function flush() {
+    if (!entries.length) return;
+    const connection = scanBatchConnection(origin, token, entries[0].key[1]);
+    for (const entry of entries) tried.add(JSON.stringify(entry.key));
+    const rows = await sendPhotoChunk(connection, entries, signal).catch(() => null);
+    for (const entry of entries) {
+      if (rows?.get(entry.metadata.zalo_photo_id)?.status !== 202) continue;
+      await scanStore('readwrite', store => store.delete(entry.key));
+      resent++;
+    }
+    entries = [];
+    size = 0;
+  }
+  for (const key of keys) {
+    if (signal?.aborted || !scanServerConnected || origin !== queuedScanOrigin || token !== queuedScanToken) break;
+    if (tried.has(JSON.stringify(key))) continue;
+    const entry = await scanStore('readonly', store => store.get(key));
+    if (!entry?.blob) continue;
+    if (entries.length && (entries[0].key[1] !== key[1] || entries.length >= 5 ||
+        size + entry.blob.size > 20 * 1024 * 1024)) await flush();
+    if (signal?.aborted || !scanServerConnected) break;
+    entries.push(entry);
+    size += entry.blob.size;
+  }
+  if (!signal?.aborted && scanServerConnected) await flush();
+  return resent;
+}
+
+async function scanQueuedPhotos(run, batch, output, signal) {
+  await scanSettingsReady;
+  if (!scanServerConnected || scanSettingsEdited()) throw new Error('Máy chủ quét ảnh chưa được xác thực.');
+  if (typeof monitorScanBatch === 'function') monitorScanBatch(batch.scanBatch);
+  const origin = queuedScanOrigin;
+  const token = queuedScanToken;
+  const connection = scanBatchConnection(origin, token, batch.scanBatch);
+  const {url, headers} = connection;
+  const tried = run.uploadsTried ??= new Set();
+  const summary = {added: 0, duplicates: 0, blank: 0, failures: 0, deferred: 0, firstError: '', day: ''};
+  const response = await connection.request({cache: 'no-store'}, signal);
   if (!response.ok) throw new Error('Không đọc được trạng thái lượt trên server.');
   const sourceIds = new Set(batch.photos.map(photo => photo.id));
   const received = new Set((await response.json()).photos.map(photo => photo.source_id).filter(id => sourceIds.has(id)));
   const keyFor = photo => [origin, batch.scanBatch, photo.id];
   const selected = new Set(received);
+  const gaps = new Map();
+  const positions = new Map(batch.photos.map((photo, index) => [photo.id, index]));
+  function markGap(photo, index, stage, ocrText) {
+    gaps.set(photo.id, {id: photo.id, position: index + 1, day: photo.sent.slice(0, 10), stage, ocr_text: ocrText});
+  }
   let filtered = 0;
   let chunk = [], size = 0;
   const progress = () => 'Đã lọc ' + filtered + '/' + batch.photos.length +
@@ -397,14 +473,19 @@ async function scanQueuedPhotos(run, batch, output, signal) {
   let nextReport = 0;
   async function report(phase, force = false) {
     if (origin !== queuedScanOrigin || token !== queuedScanToken) return;
-    if (!force && Date.now() < nextReport) return;
+    if (!force && gaps.size < 50 && Date.now() < nextReport) return;
     nextReport = Date.now() + 3000;
     try {
-      await fetch(url + '/progress', {
-        method: 'POST', headers: {...headers, 'Content-Type': 'application/json'},
-        body: JSON.stringify({phase, total: batch.photos.length, filtered, selected: selected.size}),
-        credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(3000)
-      });
+      do {
+        const updates = Array.from(gaps.values()).slice(0, 50);
+        const result = await fetch(url + '/progress', {
+          method: 'POST', headers: {...headers, 'Content-Type': 'application/json'},
+          body: JSON.stringify({phase, total: batch.photos.length, filtered, selected: selected.size, gaps: updates}),
+          credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(3000)
+        });
+        if (!result.ok) return;
+        for (const gap of updates) gaps.delete(gap.id);
+      } while (force && gaps.size);
     } catch (error) {
       console.warn('Không gửi được tiến độ lượt quét:', error.message);
     }
@@ -413,24 +494,26 @@ async function scanQueuedPhotos(run, batch, output, signal) {
   async function flush() {
     if (!chunk.length) return;
     await report('uploading', true);
-    const form = new FormData();
-    form.set('manifest', JSON.stringify(chunk.map(entry => entry.metadata)));
-    chunk.forEach((entry, index) => form.set('image_' + index, entry.blob, 'zalo-image'));
-    const result = await requestBatch({method: 'POST', body: form});
-    if (!result.ok) throw new Error('Server chưa nhận được gói ảnh (' + result.status + ').');
-    const rows = new Map((await result.json()).photos.map(photo => [photo.source_id, photo]));
+    for (const entry of chunk) tried.add(JSON.stringify(entry.key));
+    let uploadError;
+    const rows = await sendPhotoChunk(connection, chunk, signal).catch(error => { uploadError = error.message; });
     for (const entry of chunk) {
       const id = entry.metadata.zalo_photo_id;
-      const row = rows.get(id);
+      const row = rows?.get(id);
       if (row?.status === 202) {
         received.add(id);
         summary.added++;
         await scanStore('readwrite', store => store.delete(entry.key));
-      } else {
+      } else if (row?.thumbnail || row?.reacquire) {
         summary.failures++;
-        summary.firstError ||= row?.error || 'Server chưa xác nhận ảnh.';
-        // A thumbnail or another rejected file must be reacquired from Zalo on retry.
-        if (row && row.status < 500) await scanStore('readwrite', store => store.delete(entry.key));
+        summary.firstError ||= row.error;
+        await scanStore('readwrite', store => store.delete(entry.key));
+        tried.delete(JSON.stringify(entry.key));
+      } else {
+        summary.deferred++;
+        summary.firstError ||= uploadError || row?.error || 'Server chưa xác nhận ảnh.';
+        const index = positions.get(id);
+        markGap(batch.photos[index], index, 'upload_failed');
       }
     }
     if (typeof inspectScanBatch === 'function') void inspectScanBatch();
@@ -454,11 +537,13 @@ async function scanQueuedPhotos(run, batch, output, signal) {
       }
       let entry = await scanStore('readonly', store => store.get(key));
       if (entry?.skipped) {
+        markGap(photo, index, 'filtered', entry.ocrText);
         filtered++;
         continue;
       }
       output.textContent = 'Đang lọc ảnh ' + (index + 1) + ' · ' + progress();
       if (!entry) {
+        let stage = 'image_error';
         try {
           let blob;
           try {
@@ -476,9 +561,11 @@ async function scanQueuedPhotos(run, batch, output, signal) {
             const data = full.dataUrl || await readPhotoData(full, signal);
             blob = await (await fetch(data)).blob();
           }
+          stage = 'ocr_error';
           const local = await readLocalPhoto(blob);
           if (!local.selected) {
-            await scanStore('readwrite', store => store.put({skipped: true}, key));
+            await scanStore('readwrite', store => store.put({skipped: true, ocrText: local.raw}, key));
+            markGap(photo, index, 'filtered', local.raw);
             filtered++;
             continue;
           }
@@ -488,11 +575,13 @@ async function scanQueuedPhotos(run, batch, output, signal) {
             closing_marker: batch.closingMarker,
             reverse_lookup: batch.reverseLookup ? 'true' : '',
             reverse_matching: batch.reverseLookup || 'strict',
-            ocr_candidates: JSON.stringify(local.codes)
+            ocr_candidates: JSON.stringify(local.codes),
+            ocr_text: local.raw
           }};
           await scanStore('readwrite', store => store.put(entry, key));
         } catch (error) {
           if (signal?.aborted) break;
+          markGap(photo, index, stage);
           summary.failures++;
           summary.firstError ||= error.message;
           continue;
@@ -500,6 +589,17 @@ async function scanQueuedPhotos(run, batch, output, signal) {
       }
       filtered++;
       selected.add(photo.id);
+      if (tried.has(JSON.stringify(key))) {
+        summary.deferred++;
+        markGap(photo, index, 'upload_failed');
+        continue;
+      }
+      if (!scanServerConnected) {
+        summary.deferred++;
+        markGap(photo, index, 'upload_failed');
+        continue;
+      }
+      markGap(photo, index, 'pending_upload');
       if (chunk.length >= 5 || (chunk.length && size + entry.blob.size > 20 * 1024 * 1024)) await flush();
       chunk.push(entry);
       size += entry.blob.size;
@@ -509,17 +609,17 @@ async function scanQueuedPhotos(run, batch, output, signal) {
     await report('interrupted', true);
     throw error;
   }
-  await report(signal?.aborted || summary.failures ? 'interrupted' : 'submitted', true);
+  await report(signal?.aborted || summary.failures || summary.deferred ? 'interrupted' : 'submitted', true);
   summary.progress = progress();
   if (!summary.failures && !signal?.aborted) {
     await scanStore('readwrite', store => {
-      const request = store.openKeyCursor(IDBKeyRange.bound(
+      const request = store.openCursor(IDBKeyRange.bound(
         [origin, batch.scanBatch], [origin, batch.scanBatch, []]
       ));
       request.onsuccess = () => {
         const cursor = request.result;
         if (!cursor) return;
-        store.delete(cursor.primaryKey);
+        if (cursor.value.skipped) cursor.delete();
         cursor.continue();
       };
       return request;

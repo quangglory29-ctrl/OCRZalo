@@ -2,19 +2,19 @@
 
 ## Dùng Gemini để đọc mã ảnh Zalo Web
 
-Đặt biến `GEMINI_API_KEY` trong phiên PowerShell chạy backend rồi khởi động lại
-dịch vụ. Chạy từ thư mục `ocr_tool`:
+Đặt `GEMINI_API_KEY` trong `ocr_tool/.env` hoặc trong phiên PowerShell chạy backend.
+Chạy từ thư mục `ocr_tool`:
 
 ```powershell
-$env:GEMINI_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'Gemini API key' -AsSecureString)).Password
 .\chay_bot.cmd
 ```
 
-Extension vẫn gửi ảnh vào địa chỉ cục bộ. Khi có key, backend gửi ảnh cần đọc
-lên Gemini 3.1 Flash-Lite và xử lý kết quả qua QuickCode. Giới hạn mỗi ảnh gửi
-Gemini là 14 MiB. Nếu Gemini lỗi, lượt đó báo lỗi để quét lại. Khi biến
-`GEMINI_API_KEY` trống, trang nhận ảnh sử dụng Tesseract như trước.
-Tùy chọn này áp dụng cho trang nhận ảnh và extension Zalo Web.
+File này khởi động server ở cổng 8765 và tự mở trang đăng nhập. Nếu cổng đã có
+server cũ, dừng server đó trước khi chạy. Nếu cài trên máy mới, tạo tài khoản
+admin bằng `.\.venv\Scripts\python.exe scan_server.py create-admin admin`.
+Đặt `ZALO_BOT_TOKEN` trong `.env` nếu muốn tự khởi động bot khi mở file.
+Xem [hướng dẫn Zalo OCR và QuickCode](../REFACTOR_ZALO.md) để cấu hình extension
+và các nguồn đọc ảnh trên server.
 
 ## Giao diện web kéo thả
 

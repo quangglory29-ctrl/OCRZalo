@@ -1,6 +1,5 @@
 .venv/
 __pycache__/
-chay_bot.cmd
 ket_qua_ma_gioi_thieu.json
 .ket_qua_ma_gioi_thieu.json.*
 luot_quet_zalo.json

@@ -68,15 +68,16 @@
 </head>
 <body>
   <header><nav class="wrap top-links" aria-label="Điều hướng">
-    <a href="{{ quickcode_url if read_only else home }}">{{ '‹ QuickCode' if read_only else '‹ Trang OCR' }}</a>
+    <a href="{{ quickcode_url if authenticated else home }}">{{ '‹ QuickCode' if authenticated else '‹ Trang OCR' }}</a>
     <a href="#comparison">Đối chiếu mã</a>
     <a href="#scan-progress">Tiến độ xử lý</a>
-    {% if caution_available %}<a href="{{ url_for('.caution', day=day) }}">Caution</a>{% endif %}
+    {% if caution_available %}<a href="#caution">Caution</a>{% endif %}
     <a href="#history-title">Nhật ký ảnh</a>
-    {% if not read_only %}<a href="#intake-title">Thêm ảnh</a>{% endif %}
+    <a href="#intake-title">Thêm ảnh</a>
     {% if authenticated %}<a href="{{ url_for('logout') }}">Đăng xuất</a>{% endif %}
     {% if authenticated %}<a href="{{ url_for('.admin_photos') }}">Ảnh đã lưu</a>{% endif %}
-    {% if authenticated and not read_only %}
+    {% if authenticated %}<a href="{{ url_for('accounts' if is_admin else 'member_account') }}">Tài khoản</a>{% endif %}
+    {% if is_admin %}
     <a href="{{ url_for('.admin_audit') }}">Nhật ký admin</a>
     <a href="{{ url_for('integrations') }}">Tích hợp</a>{% endif %}
   </nav></header>
@@ -87,6 +88,7 @@
       <summary><strong>Thêm ảnh thủ công</strong></summary>
       <p class="muted">Lưu ảnh từ tin nhắn gốc trên Zalo rồi chọn ảnh dưới đây. Nếu nhiều ảnh cùng người gửi, cuộc trò chuyện và giờ gửi, bạn có thể chọn cả lượt.</p>
       <form id="intake-form">
+        {% if authenticated %}<input type="hidden" name="csrf" value="{{ csrf_token() }}">{% endif %}
         <div class="fields">
           <label>Nhóm hoặc cuộc trò chuyện <input name="conversation" maxlength="200" required></label>
           <label>Người gửi trên Zalo <input name="sender" maxlength="200" required></label>
@@ -113,6 +115,16 @@
         <div class="stat"><b>{{ comparison|length }}</b><span>Mã khác nhau trong ngày</span></div>
         <div class="stat"><b>{{ image_count }}</b><span>Ảnh có mã</span></div>
       </div>
+      {% if caution_available %}
+      <h2 id="caution">Caution · Kết quả cần chú ý</h2>
+      <nav class="actions" aria-labelledby="caution">
+        <a class="btn-warn" href="{{ url_for('.caution', day=day) }}">Xem tất cả</a>
+        <a href="{{ url_for('.caution', day=day, category='error') }}">Lỗi xử lý</a>
+        <a href="{{ url_for('.caution', day=day, category='uncertain') }}">Chưa chắc chắn</a>
+        <a href="{{ url_for('.caution', day=day, category='unmatched') }}">Không khớp QuickCode</a>
+        <a href="{{ url_for('.caution', day=day, category='no_code') }}">Không đọc ra mã</a>
+      </nav>
+      {% endif %}
       <h2 id="scan-progress">Tiến độ xử lý ảnh</h2>
       <form method="get" action="{{ url_for('.index', _anchor='scan-progress') }}" class="actions">
         <input type="hidden" name="day" value="{{ day }}">
@@ -159,13 +171,15 @@
               {% for item, sync_status, can_retry in scan_log %}
                 <tr>
                   <td>{{ item.sent_at[11:16] }}</td>
-                  <td>{% if not item.has_image %}<strong>{{ item.code }}</strong>{% else %}<a href="{{ url_for('.evidence', photo_id=item.id) }}" target="_blank" rel="noopener">{{ item.code }}</a>{% endif %}</td>
+                  <td><strong>{{ item.code }}</strong>
+                    {% if item.has_image %}<br><a href="{{ url_for('.evidence', photo_id=item.id) }}" target="_blank" rel="noopener">Mở ảnh #{{ item.id }}</a>{% endif %}</td>
                   <td>{% if item.batch %}<a href="{{ url_for('.index', day=day, code=code, batch=item.batch, _anchor='scan-progress') }}"><code>{{ item.ocr_marker or item.batch }}</code></a>{% elif item.ocr_marker %}<code>{{ item.ocr_marker }}</code>{% else %}—{% endif %}</td>
                   <td>{{ item.sender }}</td>
                   <td>{{ item.group_name or '—' }}</td>
                   <td>{{ sync_status }}
-                    {% if can_retry and not read_only %}
+                    {% if can_retry %}
                       <form class="sync-retry" method="post" action="{{ url_for('.retry_quickcode', photo_id=item.id) }}">
+                        {% if authenticated %}<input type="hidden" name="csrf" value="{{ csrf_token() }}">{% endif %}
                         <button>Thử đồng bộ</button>
                       </form>
                     {% endif %}
@@ -236,7 +250,9 @@
             <tbody>
               {% for photo in photos %}
                 <tr>
-                  <td>{{ photo.code or 'Chưa tìm thấy mã' }}</td>
+                  <td>{{ photo.code or (photo.branch_name and 'Chi nhánh · ' ~ photo.branch_name) or 'Chưa tìm thấy mã' }}
+                    {% if photo.branch_name and photo.job_state == 'counted' %}<br><span class="muted">Đã cộng QuickCode</span>{% endif %}
+                  </td>
                   <td>{% if photo.ocr_marker %}<code>{{ photo.ocr_marker }}</code>{% else %}—{% endif %}</td>
                   <td>{{ photo.sender }}</td>
                   <td>{{ photo.conversation }}</td>
@@ -244,19 +260,20 @@
                   <td>
                     {% if photo.has_image %}<a href="{{ url_for('.evidence', photo_id=photo.id) }}" target="_blank" rel="noopener">Mở ảnh #{{ photo.id }}</a>
                     {% else %}<span class="muted">Ảnh đã xóa</span>{% endif %}
-                    {% if not read_only and photo.zalo_photo_id %}
+                    {% if photo.zalo_photo_id %}
                       <details class="muted subtle"><summary>ID Zalo</summary>
                         Người gửi {{ photo.zalo_sender_id }}<br>Tin nhắn {{ photo.zalo_photo_id }}
                       </details>
                     {% endif %}
-                    {% if not read_only %}<details>
+                    <details>
                       <summary>Sửa mã</summary>
                       <form action="{{ url_for('.correct_code', photo_id=photo.id) }}" method="post">
-                        <label>Mã trên ảnh <input name="code" value="{{ photo.code or '' }}" minlength="4" maxlength="20" pattern="[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*" aria-describedby="code-help-{{ photo.id }}"></label>
+                        {% if authenticated %}<input type="hidden" name="csrf" value="{{ csrf_token() }}">{% endif %}
+                        <label>Mã trên ảnh <input name="code" value="{{ photo.code or '' }}" minlength="2" maxlength="20" pattern="[A-Za-z0-9]{3,20}|[A-Za-z][A-Za-z0-9]|[0-9][A-Za-z]|(?=.{4,20}$)[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+" aria-describedby="code-help-{{ photo.id }}"></label>
                         <p id="code-help-{{ photo.id }}" class="muted">Để trống nếu ảnh không có mã.</p>
                         <button>Lưu mã</button>
                       </form>
-                    </details>{% endif %}
+                    </details>
                   </td>
                 </tr>
               {% endfor %}
@@ -274,7 +291,7 @@
       </nav>
       {% endif %}
     </section>
-    {% if not read_only %}{{ manual_upload() }}{% endif %}
+    {{ manual_upload() }}
   </main>
   <script>
     (() => {
@@ -329,7 +346,7 @@
             const stage = photo.state === 'queued' && photo.event === 'gemini_requested' ? 'AI đang đọc' : states[photo.state];
             row.insertCell().textContent = [stage, photo.error].filter(Boolean).join(' · ');
             row.insertCell().textContent = photo.result === null ? '—' : photo.result || 'Không có mã';
-            row.insertCell().textContent = photo.resolved_codes?.join(', ') || photo.code || '—';
+            row.insertCell().textContent = photo.resolved_codes?.join(', ') || photo.code || photo.branch_name || '—';
             return row;
           }));
           table.hidden = !photos.length;
@@ -357,7 +374,6 @@
       setInterval(refresh, 5000);
     })();
   </script>
-  {% if not read_only %}
   <script>
     const form = document.getElementById('intake-form');
     const images = document.getElementById('images');
@@ -408,6 +424,5 @@
       }
     });
   </script>
-  {% endif %}
 </body>
 </html>

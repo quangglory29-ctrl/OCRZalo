@@ -60,6 +60,8 @@ class AccountAccessTests(unittest.TestCase):
         self.assertEqual(self.get(route, headers=headers).status_code, 200)
         self.assertEqual(self.get("/bot", headers=headers).location, "/dang-nhap")
         self.assertEqual(self.get("/api/quickcode", headers=headers).status_code, 401)
+        self.assertEqual(self.get("/tai-khoan").location, "/dang-nhap")
+        self.assertEqual(self.get("/tai-khoan", headers=headers).location, "/dang-nhap")
 
     def test_full_notices_skip_baseline_and_reserve_once_per_group(self):
         path = "/api/quickcode/full-notices/g123"
@@ -138,6 +140,51 @@ class AccountAccessTests(unittest.TestCase):
         page = self.get("/nhan-anh?day=2026-12-05&batch=%23OCR-000000000012").get_data(as_text=True)
         self.assertIn('data-batch="' + batch + '"', page)
         self.assertIn("Mã ứng viên", page)
+        self.assertIn("Mở ảnh #1", page)
+        self.assertIn("Sửa mã", page)
+        ocr_page = "/nhan-anh?day=2026-12-05"
+        corrected = self.post("/nhan-anh/sua-ma/1", data={"csrf": self.csrf(ocr_page), "code": "N125"},
+                              headers={"Origin": "https://example.trycloudflare.com"})
+        self.assertEqual(corrected.status_code, 303)
+        self.assertIn("N125", self.get(ocr_page).get_data(as_text=True))
+
+    def test_admin_audit_shows_separate_sources_and_missing_uploads(self):
+        batch = "#OCR-000000000012"
+        path = "/api/scan-batches/%23OCR-000000000012/progress"
+        headers = {"Authorization": "Bearer test-scanner"}
+        gaps = [{"id": "filtered.1", "position": 1, "day": "2026-12-05", "stage": "filtered",
+                 "ocr_text": "OCR bỏ qua <ảnh>"},
+                {"id": "received.2", "position": 2, "day": "2026-12-05", "stage": "pending_upload"}]
+        update = {"phase": "uploading", "total": 2, "filtered": 2, "selected": 1, "gaps": gaps}
+        self.assertEqual(self.post(path, json={**update, "gaps": [{"id": "bad"}]}, headers=headers).status_code, 400)
+        self.assertEqual(self.post(path, json=update, headers=headers).status_code, 204)
+        with zalo_web_intake.evidence_db() as db:
+            db.execute("""
+                INSERT INTO photos (id, conversation, sender, sent_at, sent_day, conversation_key,
+                                    sender_key, digest, mime, image)
+                VALUES (1, 'Chat', 'Sender', '2026-12-05T12:34', '2026-12-05', 'g123', '1',
+                        'digest', 'image/png', X'0102')
+            """)
+            db.execute("INSERT INTO photo_jobs (photo_id,batch,source_id,matching) VALUES (1,?,'received.2','strict')", (batch,))
+            db.execute("INSERT INTO photo_local_ocr VALUES (1, ?)", ('["OCR123"]',))
+            db.execute("INSERT INTO scan_ocr_text VALUES (?, 'received.2', '2026-12-05', 'Nội dung OCR gốc')", (batch,))
+        def saved_gemini_text(*args, capture_text, **kwargs):
+            capture_text('{"codes":["gem456 "]}')
+            return {"GEM456"}
+
+        with patch.object(zalo_web_intake, "read_codes", side_effect=saved_gemini_text) as reader:
+            self.assertTrue(zalo_web_intake.process_photo_job("fixture-key"))
+        reader.assert_called_once()
+        self.assertEqual(self.login("admin", "admin-test-pass").status_code, 302)
+        page = self.get("/admin/nhat-ky?q=%23OCR-000000000012").get_data(as_text=True)
+        for value in ("OCR máy khách", "OCR123", "Gemini", "GEM456", "Bộ lọc OCR đã loại", "filtered.1"):
+            self.assertIn(value, page)
+        self.assertEqual(page.count("received.2"), 1)
+        for value in ("Nội dung OCR gốc", "OCR bỏ qua &lt;ảnh&gt;", "gem456 "):
+            self.assertIn(value, page)
+        caution = self.get("/nhan-anh/caution?day=2026-12-05").get_data(as_text=True)
+        for value in ("Nội dung OCR gốc", "OCR bỏ qua", "gem456 "):
+            self.assertNotIn(value, caution)
 
     def test_parallel_sources_count_matches_once_and_show_caution(self):
         path = "/admin/tich-hop"
@@ -195,9 +242,70 @@ class AccountAccessTests(unittest.TestCase):
         self.assertIn("Mã đối chiếu QuickCode <code>K380, N124", caution)
         self.assertNotIn("fixture-gpt", caution)
         self.assertNotIn("Ảnh #1", caution)
+        lookup = self.get("/nhan-anh?day=2026-12-05").get_data(as_text=True)
+        self.assertIn('id="caution"', lookup)
+        self.assertIn("category=uncertain", lookup)
+        errors = self.get("/nhan-anh/caution?day=2026-12-05&category=error").get_data(as_text=True)
+        self.assertIn("Ảnh #3", errors)
+        self.assertNotIn("Ảnh #2", errors)
+        uncertain = self.get("/nhan-anh/caution?day=2026-12-05&category=uncertain").get_data(as_text=True)
+        self.assertIn("Ảnh #2", uncertain)
+        self.assertIn("Ảnh #4", uncertain)
+        self.assertNotIn("Ảnh #3", uncertain)
+        self.assertEqual(self.get("/nhan-anh/caution?category=invalid").status_code, 400)
         progress = self.get("/api/scan-batches/%23OCR-000000000026/progress").get_json()["photos"]
         self.assertEqual(next(row for row in progress if row["id"] == 2)["resolved_codes"], ["K380", "N124"])
         self.assertEqual(next(row for row in progress if row["id"] == 4)["state"], "needs_review")
+
+    def test_branch_counts_only_for_enabled_unique_match_without_conflicting_code(self):
+        branch = "PVcomBank Hoàng Văn Thụ"
+        write_records(self.store.path, [
+            {"id": "a", "name": "PVcomBank 999", "lastCode": "K380", "used": 0, "limit": 30, "branchName": branch},
+            {"id": "b", "name": "Mã N124", "used": 0, "limit": 30},
+            {"id": "c", "name": "Mục 1", "used": 0, "limit": 30, "branchName": "PVcomBank Hà Nội"},
+            {"id": "d", "name": "Mục 2", "used": 0, "limit": 30, "branchName": "PVCOMBANK Ha Noi"},
+        ])
+        cases = [
+            ("pvcombank  hoang van thu", "empty", set(), "counted"),
+            (branch, "filled", {"K380"}, "counted"),
+            (branch, "filled", {"N124"}, "needs_review"),
+            (branch, "unknown", set(), "needs_review"),
+            ("PVcomBank Hà Nội", "empty", set(), "needs_review"),
+            ("PVcomBank Chi nhánh khác", "filled", {"N124"}, "counted"),
+        ]
+        with zalo_web_intake.evidence_db() as db:
+            for photo_id, _ in enumerate(cases, 1):
+                db.execute("""
+                    INSERT INTO photos (id, conversation, sender, sent_at, sent_day, conversation_key,
+                                        sender_key, digest, mime, image)
+                    VALUES (?, 'Chat', 'Sender', '2026-12-05T12:34', '2026-12-05', 'g123', '1', ?, 'image/png', ?)
+                """, (photo_id, str(photo_id), bytes([photo_id])))
+                db.execute("INSERT INTO photo_jobs (photo_id,batch,source_id,matching) VALUES (?,'#OCR-000000000012',?,'strict')",
+                           (photo_id, str(photo_id)))
+        self.assertEqual(self.get("/api/nhan-anh/capabilities", headers={"Authorization": "Bearer test-scanner"})
+                         .get_json()["branch_scan"], True)
+
+        def read_branch(image, *args, capture_branch, **kwargs):
+            name, status, codes, _ = cases[image[0] - 1]
+            capture_branch({"branch": name, "referralStatus": status})
+            return codes
+
+        with patch.object(zalo_web_intake, "read_codes", side_effect=read_branch) as reader:
+            while zalo_web_intake.process_photo_job("fixture-key"):
+                pass
+        self.assertEqual(reader.call_count, len(cases))
+        self.assertEqual([ref["used"] for ref in self.store.read()], [2, 1, 0, 0])
+        self.assertTrue(self.store.count_photo_branch(zalo_web_intake.normalize_branch(branch), "a", [], 1))
+        self.assertEqual(self.store.read()[0]["used"], 2)
+        with zalo_web_intake.evidence_db() as db:
+            states = [row["state"] for row in db.execute("SELECT state FROM photo_jobs ORDER BY photo_id")]
+        self.assertEqual(states, [case[3] for case in cases])
+        self.assertEqual(self.login("admin", "admin-test-pass").status_code, 302)
+        caution = self.get("/nhan-anh/caution?day=2026-12-05").get_data(as_text=True)
+        self.assertIn("Mã giới thiệu và chi nhánh khớp hai mục khác nhau", caution)
+        self.assertIn("Chi nhánh khớp nhiều mục QuickCode", caution)
+        history = self.get("/nhan-anh?day=2026-12-05").get_data(as_text=True)
+        self.assertIn("Chi nhánh · " + branch, history)
 
     def test_gpt_reader_uses_image_input_and_reads_structured_output(self):
         def respond(request, timeout):
@@ -207,12 +315,36 @@ class AccountAccessTests(unittest.TestCase):
             self.assertFalse(payload["store"])
             self.assertEqual(payload["input"][0]["content"][0]["image_url"], "data:image/png;base64,YWJj")
             self.assertEqual(payload["text"]["format"]["type"], "json_schema")
+            self.assertIn("referralStatus", payload["text"]["format"]["schema"]["required"])
             body = {"status": "completed", "output": [{"type": "message", "content": [
-                {"type": "output_text", "text": '{"codes":["k380","0906431755"]}'}]}]}
+                {"type": "output_text", "text": '{"codes":["k380","0906431755"],"branch":"","referralStatus":"unknown"}'}]}]}
             return BytesIO(json.dumps(body).encode())
 
+        captured = []
+        fields = []
         with patch("openai_reader.urlopen", side_effect=respond):
-            self.assertEqual(read_openai_codes(b"abc", "image/png", "test-key", "gpt-4.1-mini"), {"K380", "0906431755"})
+            self.assertEqual(read_openai_codes(b"abc", "image/png", "test-key", "gpt-4.1-mini",
+                                               capture_text=captured.append, capture_branch=fields.append),
+                             {"K380", "0906431755"})
+        self.assertEqual(json.loads(captured[0]), fields[0])
+
+    def test_gemini_reads_branch_in_same_response_as_codes(self):
+        raw = {"codes": [], "branch": "PVcomBank Hoàng Văn Thụ", "referralStatus": "empty"}
+
+        def respond(request, timeout):
+            payload = json.loads(request.data)
+            schema = payload["generationConfig"]["responseSchema"]
+            self.assertIn("branch", schema["required"])
+            return BytesIO(json.dumps({"candidates": [{"finishReason": "STOP", "content": {
+                "parts": [{"text": json.dumps(raw)}]
+            }}]}).encode())
+
+        captured = []
+        with patch("gemini_reader.urlopen", side_effect=respond) as provider:
+            self.assertEqual(zalo_web_intake.read_codes(b"abc", "image/png", "fixture-key", reverse=True,
+                                                       capture_branch=captured.append), set())
+        provider.assert_called_once()
+        self.assertEqual(captured, [raw])
 
     def test_ocr_returns_only_twenty_rows_per_page_with_search(self):
         day, batch = "2026-12-05", "#OCR-000000000012"
@@ -262,17 +394,25 @@ class AccountAccessTests(unittest.TestCase):
         self.assertIn('id="btnShowAdd"', refs)
         self.assertIn("Mục K380", [row["name"] for row in self.get("/api/quickcode").get_json()["refs"]])
         self.assertNotIn("Điều khiển bot", refs)
+        self.assertIn('href="/tai-khoan">Tài khoản', refs)
+        member = self.get("/tai-khoan")
+        self.assertEqual(member.status_code, 200)
+        self.assertEqual(member.headers["Cache-Control"], "no-store")
+        self.assertIn('value="test-scanner"', member.get_data(as_text=True))
+        self.assertNotIn("Tài khoản hiện có", member.get_data(as_text=True))
         ocr = self.get("/nhan-anh").get_data(as_text=True)
         self.assertIn("Số liệu OCR Zalo", ocr)
         self.assertIn("Đối chiếu với QuickCode", ocr)
         self.assertIn("Nhật ký ảnh đã lưu", ocr)
-        self.assertNotIn('id="intake-form"', ocr)
-        self.assertNotIn("/nhan-anh/bang-chung/", ocr)
+        self.assertIn('id="intake-form"', ocr)
+        self.assertNotIn('href="/nhan-anh/bang-chung/', ocr)
         for path in ("/bot", "/admin/tai-khoan", "/admin/tich-hop", "/admin/nhat-ky"):
             self.assertEqual(self.get(path).status_code, 403, path)
         self.assertEqual(self.post("/api/quickcode/dem-anh").status_code, 403)
         self.assertEqual(self.get("/nhan-anh/bang-chung/1").status_code, 404)
         self.assertEqual(self.post("/nhan-anh/sua-ma/1").status_code, 403)
+        self.assertEqual(self.post("/nhan-anh/sua-ma/1", headers={"Origin": self.origin}).status_code, 404)
+        self.assertEqual(self.post("/nhan-anh/dong-bo/1", headers={"Origin": self.origin}).status_code, 404)
         self.assertEqual(self.post("/api/quickcode").status_code, 403)
         self.assertEqual(self.post("/dang-xuat", data={"csrf": self.csrf("/dang-xuat")}).status_code, 302)
         self.assertEqual(self.get("/nhan-anh").location, "/dang-nhap?page=ocr")

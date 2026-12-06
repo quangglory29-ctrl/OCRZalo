@@ -17,7 +17,8 @@ from quickcode_sync import CODE_TOKEN, nearest_known_referral_codes
 REFERRAL_LABEL = re.compile(r"\b(?:gioi thieu|ma uu dai|ma nhan vien|ma rm)\b")
 REFERRAL_SECTION = "thong tin gioi thieu"
 REFERRAL_SECTION_FIELDS = {"dao sale", "ma gioi thieu", "nguoi gioi thieu"}
-NUMERIC_CODE = re.compile(r"[0-9]{4,8}")
+NUMERIC_CODE = re.compile(r"[0-9]{3,8}")
+SHORT_LABEL_CODE = re.compile(r"(?:[A-Z]{2,5}|[A-Za-z][0-9]|[0-9][A-Za-z]|(?=[A-Za-z0-9]{3}$)(?=.*[A-Za-z])(?=.*[0-9])[A-Za-z0-9]+)")
 REFERRER_HEADING = "nguoi gioi thieu cua toi"
 REFERRER_PHONE = re.compile(r"0[0-9]{9}")
 REFERRER_INFO_LABEL = re.compile(r"thong tin nguoi gioi thieu(?: neu co)?")
@@ -94,8 +95,8 @@ def find_referral_section_code(lines, labels):
             continue
         for position in range(index + 1, min(len(lines), index + 4)):
             value = lines[position].replace("–", "-").replace("—", "-")
-            if NUMERIC_CODE.fullmatch(value) or code_on_line(value) == value:
-                codes.add(value)
+            if NUMERIC_CODE.fullmatch(value) or SHORT_LABEL_CODE.fullmatch(value) or code_on_line(value) == value:
+                codes.add(value.upper() if SHORT_LABEL_CODE.fullmatch(value) else value)
                 break
             if labels[position] not in REFERRAL_SECTION_FIELDS and re.search(r"\w", value):
                 break
@@ -135,6 +136,8 @@ def find_referral_code(text):
                 value = value.strip()
                 if NUMERIC_CODE.fullmatch(value):
                     code = value
+                elif SHORT_LABEL_CODE.fullmatch(value):
+                    code = value.upper()
             if code:
                 distance = max(index - position, position - label_end, 0)
                 candidates.append((distance, position < index, position, code))

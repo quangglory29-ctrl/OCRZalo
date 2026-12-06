@@ -110,12 +110,20 @@ class ZaloWebIntakeTests(unittest.TestCase):
         with (patch.dict(web.app.config, {"INTAKE_QUEUE_UPLOAD": True}),
               patch.object(intake, "QUICKCODE", store),
               patch.object(intake, "read_codes", return_value={"K380"}) as gemini):
+            progress_path = batch + "/progress"
+            response = self.client.post(progress_path, json={
+                "phase": "interrupted", "total": 30, "filtered": 30, "selected": 30,
+                "gaps": [{"id": f"{base + 29}.42.g91", "position": 30,
+                          "stage": "upload_failed", "day": self.sent.date().isoformat()}],
+            })
+            self.assertEqual(response.status_code, 204)
             for start in (0, 10):
                 self.assertTrue(all(row["status"] == 202 for row in upload(range(start, start + 10))))
             uploaded = {row["source_id"] for row in self.client.get(batch).get_json()["photos"]}
             remaining = [number for number in range(30) if f"{base + number}.42.g91" not in uploaded]
             self.assertEqual(remaining, list(range(20, 30)))
             upload(remaining)
+            self.assertEqual(self.client.get(progress_path).get_json()["progress"]["phase"], "submitted")
             upload([0, 20])
             upload([0], batch[:-1] + "2")
             for _ in range(62):
@@ -127,6 +135,7 @@ class ZaloWebIntakeTests(unittest.TestCase):
             self.assertTrue(all(row["state"] == "counted" and row["bytes"] > 0 and row["sender"] == "A"
                                 for row in photos))
             with intake.evidence_db() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM scan_photo_gaps").fetchone()[0], 0)
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM scan_events WHERE kind = 'counted'").fetchone()[0], 31)
 
     def test_queued_gemini_matches_candidates_exactly_then_soft_without_guessing(self):
@@ -182,7 +191,7 @@ class ZaloWebIntakeTests(unittest.TestCase):
             image.seek(0)
             item = {"sender": "A", "conversation": "Nhóm", "zalo_photo_id": f"{base + number}.42.g91",
                     "sent_at": self.sent.strftime("%Y-%m-%dT%H:%M"), "reverse_lookup": "true",
-                    "reverse_matching": matching, "ocr_candidates": json.dumps(candidates)}
+                    "reverse_matching": matching, "ocr_candidates": json.dumps(candidates), "ocr_text": "Original OCR 28104"}
             return self.client.post(batch, data={"manifest": json.dumps([item]),
                                                  "image_0": (image, "photo.png")}).get_json()["photos"][0]
 
@@ -198,6 +207,7 @@ class ZaloWebIntakeTests(unittest.TestCase):
         self.assertEqual(store.read()[0]["used"], 2)
         with intake.evidence_db() as db:
             rows = db.execute("SELECT state, sources FROM photo_jobs JOIN photo_ai_results USING(photo_id) ORDER BY photo_id").fetchall()
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM scan_ocr_text WHERE raw='Original OCR 28104'").fetchone()[0], 3)
         self.assertEqual([row["state"] for row in rows], ["counted", "counted", "unmatched"])
         ocr = json.loads(rows[0]["sources"])[-1]
         self.assertEqual((ocr["name"], ocr["codes"], ocr["matched"]), ("OCR máy khách", ["28104"], "28103"))

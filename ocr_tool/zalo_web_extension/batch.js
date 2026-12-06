@@ -469,7 +469,8 @@ function setupBatchScanner() {
     const queued = typeof requireScanServer === 'function';
     activeRun = run;
     clearPreview();
-    const totals = {added: 0, duplicates: 0, failures: 0, blank: 0};
+    const totals = {added: 0, duplicates: 0, failures: 0, blank: 0, deferred: 0};
+    let resent = 0;
     let completed = 0, empty = 0, skipped = 0, groups = 0, found = 0, day = '', firstSkip = '';
     let ocrReady = false;
     batchStatus.className = '';
@@ -478,6 +479,12 @@ function setupBatchScanner() {
         await requireScanServer();
         if (stopRequested) return;
         ocrReady = true;
+        if (typeof retryQueuedUploads === 'function') {
+          resent = await retryQueuedUploads(run, run.controller.signal);
+          if (resent) log('Đã gửi lại ' + resent + ' ảnh từ lượt trước.');
+          if (stopRequested) return;
+          if (!scanServerConnected) throw new Error('Mất kết nối khi gửi lại ảnh. Ảnh vẫn được giữ cho lượt sau.');
+        }
       }
       if (reverseLookup) {
         log('Đọc ngược · So khớp ' + (reverseLookup === 'soft' ? 'mềm' : 'cứng') + ' với QuickCode.');
@@ -627,12 +634,15 @@ function setupBatchScanner() {
           }, batchStatus, run.controller.signal);
           for (const key of ['added', 'duplicates', 'blank']) totals[key] += result[key];
           job.failures = result.failures;
+          job.deferred = result.deferred || 0;
           if (result.day > day) day = result.day;
           log(label + ' · ' + (queued
             ? result.progress + ' · ' + result.added + ' ảnh mới vào hàng đợi.'
             : photoSummary(result, true)));
           if (stopRequested) break;
           if (result.failures) throw new Error('Còn ảnh lỗi. ' + result.firstError);
+          if (job.deferred) log(label + ' · ' + job.deferred + ' ảnh gửi lỗi, đã giữ để gửi lượt sau.'
+            + (result.firstError ? ' ' + result.firstError : ''));
           await chrome.storage.local.set({[key]: {invalid, last: job.marker}});
           completed++;
           log(label + ' · Đã quét xong đến ' + job.marker + '.');
@@ -666,6 +676,7 @@ function setupBatchScanner() {
         }
       }
       totals.failures = jobs.reduce((total, job) => total + job.failures, 0);
+      totals.deferred = jobs.reduce((total, job) => total + (job.deferred || 0), 0);
       if (day && !stopRequested) setResultDay(day);
       batchStatus.textContent = (stopRequested ? 'Đã dừng khẩn cấp. ' : '')
         + completed + '/' + found + ' chat đã xử lý · '
@@ -673,6 +684,8 @@ function setupBatchScanner() {
         + (groups ? ' Đã bỏ qua ' + groups + ' nhóm theo tùy chọn.' : '')
         + '\n' + (queued
           ? totals.added + ' ảnh mới vào hàng đợi · ' + totals.duplicates + ' ảnh đã lưu.'
+            + (resent ? ' Đã gửi lại ' + resent + ' ảnh từ lượt trước.' : '')
+            + (totals.deferred ? ' ' + totals.deferred + ' ảnh chờ gửi lại.' : '')
           : photoSummary(totals, true))
         + (firstSkip ? '\nChưa hoàn tất: ' + firstSkip : '');
       if (firstSkip) batchStatus.className = 'scan-error';

@@ -19,9 +19,10 @@ ACCOUNT_DB = Path(__file__).with_name("scan_accounts.sqlite3")
 USERNAME = re.compile(r"[a-z0-9][a-z0-9_.-]{2,39}")
 SCANNER_ENDPOINTS = {"zalo_web_intake.scan_batch_upload", "zalo_web_intake.intake_capabilities",
                      "zalo_web_intake.full_quickcode_notices", "zalo_web_intake.scan_batch_progress"}
-VIEWER_ENDPOINTS = {"index", "refs", "settings", "owned_quickcode_view", "manage_owned_quickcode", "zalo_web_intake.index"}
+VIEWER_ENDPOINTS = {"index", "refs", "settings", "owned_quickcode_view", "manage_owned_quickcode", "zalo_web_intake.index",
+                    "zalo_web_intake.scan", "zalo_web_intake.correct_code", "zalo_web_intake.retry_quickcode"}
 VIEWER_READ_ENDPOINTS = {"zalo_web_intake.evidence", "zalo_web_intake.admin_photos", "zalo_web_intake.scan_batch_progress",
-                         "zalo_web_intake.caution"}
+                         "zalo_web_intake.caution", "member_account"}
 
 
 @contextmanager
@@ -193,6 +194,10 @@ def install_accounts(app, path=ACCOUNT_DB, *, secure=True, scanner_token=""):
             session.clear()
             return redirect(url_for("login"))
         return render_template("account_logout.html")
+
+    @app.get("/tai-khoan")
+    def member_account():
+        return render_template("member_account.html", scanner_token=scanner_token)
 
     @app.route("/admin/tai-khoan", methods=["GET", "POST"])
     def accounts():
